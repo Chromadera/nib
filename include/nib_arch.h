@@ -364,11 +364,11 @@ static __device__ __forceinline__ nib_wmma_hfrag_t nib_abs_wmma_hfrag(nib_wmma_h
 }
 #endif
 
-// Cached co-residency check for cooperative spin-barrier kernels.
-// Uses min(hipOccupancyMaxActiveBlocksPerMultiprocessor, hw_cap_per_mp) * mp_count >= grid,
+// Cached maximum co-resident blocks for cooperative spin-barrier kernels.
+// Uses min(hipOccupancyMaxActiveBlocksPerMultiprocessor, hw_cap_per_mp) * mp_count,
 // keyed by (device, kernel_ptr, block_threads) so distinct kernels never collide.
-inline bool nib_grid_coresident(const void * kernel_ptr, int block_threads, int grid_blocks,
-                                int hw_cap_per_mp = 0, size_t dyn_smem = 0) {
+inline int nib_max_coresident_blocks(const void * kernel_ptr, int block_threads,
+                                     int hw_cap_per_mp = 0, size_t dyn_smem = 0) {
     struct Entry {
         const void * ptr;
         int          dev;
@@ -401,10 +401,16 @@ inline bool nib_grid_coresident(const void * kernel_ptr, int block_threads, int 
         }
     }
     if (occ <= 0) {
-        return false;
+        return 0;
     }
     const int eff = (hw_cap_per_mp > 0 && occ > hw_cap_per_mp) ? hw_cap_per_mp : occ;
-    return eff * nib_device_mp_count(dev) >= grid_blocks;
+    return eff * nib_device_mp_count(dev);
+}
+
+// Cached co-residency check for cooperative spin-barrier kernels.
+inline bool nib_grid_coresident(const void * kernel_ptr, int block_threads, int grid_blocks,
+                                int hw_cap_per_mp = 0, size_t dyn_smem = 0) {
+    return nib_max_coresident_blocks(kernel_ptr, block_threads, hw_cap_per_mp, dyn_smem) >= grid_blocks;
 }
 
 #endif // __HIPCC__
