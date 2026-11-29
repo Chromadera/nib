@@ -10,7 +10,8 @@ namespace inkling {
 // Quest-Style Query-Aware Block-Sparse Global Attention (Step 7C)
 // ============================================================================
 //
-// Global layers (8 KV slots) attend over the full 256k context.  Tokens are
+// Global layers (8 KV slots) attend over the full context: up to 512K tokens
+// = SPARSE_MAX_PAGES = 8192 pages of metadata.  Tokens are
 // grouped into fixed pages of SPARSE_PAGE_SIZE = 64 consecutive positions
 // (which matches the WMMA prefill key tile BC = 64 exactly).
 //
@@ -38,19 +39,24 @@ namespace inkling {
 // covers the *entire* attention logit of every page that may be dropped.
 //
 // Metadata cost: N_HEAD_KV * max_pages * (2*128 + 2) B
-//   @ 256k (max_pages = 4096): 8 * 4096 * 258 B = 8,454,144 B = 8.06 MiB/slot
-//   across the 8 Global slots: 67.6 MB (64.5 MiB).
+//   @ 256k (max_pages = 4096):  8 *  4096 * 258 B =  8,454,144 B =  8.06 MiB/slot
+//   @ 512k (max_pages = 8192): 8 * 8192 * 258 B = 16,908,288 B = 16.13 MiB/slot
+//   across the 8 Global slots: 135.3 MB (129.0 MiB) at the 512K cap.
 //
-// Scratch cost (shared by all layers):
-//   page_scores      8 * 8 * 4096 * 4 B          = 1,048,576 B   ([qb][N_HEAD_KV][max_pages])
-//   q_min / q_max    8 * 8 * 3 * 128 * 4 B each  =  98,304 B each
-//   selected_pages   8 * 8 * 128 * 4 B           =  32,768 B
-//   n_selected       8 * 8 * 4 B                 =     256 B
-//                                          total = 1,278,208 B (1.22 MiB)
+// Scratch cost (shared by all layers AND all decode slots: ONE instance,
+// independent of the select-slot bucket the kernels are instantiated for):
+//   page_scores      8 * 8 * 8192 * 4 B          = 2,097,152 B   ([qb][N_HEAD_KV][max_pages])
+//   q_min / q_max    8 * 8 * 3 * 128 * 4 B each  =   196,608 B together
+//   selected_pages   8 * 8 * 256 * 4 B           =    65,536 B   (SPARSE_MAX_SELECTED entries)
+//   n_selected       8 * 8 * 4 B                 =       256 B
+//                                          total = 2,359,552 B (2.25 MiB)
+// (the pre-change block printed selected_pages as 128 entries = 32,768 B and a
+//  1,278,208 B total; SPARSE_MAX_SELECTED has always been 256 -- the number
+//  above is what sparse_global_scratch_bytes() actually allocates.)
 // ============================================================================
 
 constexpr int SPARSE_PAGE_SIZE        = 64;
-constexpr int SPARSE_MAX_PAGES        = 262144 / SPARSE_PAGE_SIZE;        // 4096
+constexpr int SPARSE_MAX_PAGES        = 524288 / SPARSE_PAGE_SIZE;        // 8192 pages = 512K tokens
 constexpr int SPARSE_MAX_SELECTED     = 256;                              // per (q_block, kv_head); allows budgets up to 254
 constexpr int SPARSE_SINK_PAGES       = 2;                                // pages [0, 1]
 constexpr int SPARSE_RECENT_PAGES     = 24;                               // 1536 tokens >= 1024 RelBias window
@@ -62,7 +68,51 @@ constexpr int SPARSE_PREFILL_SCORE_CHUNKS = 8;
 constexpr int SPARSE_DECODE_SPLITS    = 16;                               // 16*8 = 128 CTAs
 constexpr int SPARSE_DEFAULT_PAGES    = 64;
 constexpr int SPARSE_TOPK_THREADS     = 256;
-constexpr int SPARSE_TOPK_SLOTS       = (SPARSE_MAX_PAGES + SPARSE_TOPK_THREADS - 1) / SPARSE_TOPK_THREADS;
+
+// ----------------------------------------------------------------------------
+// Select-kernel slot buckets
+// ----------------------------------------------------------------------------
+// The three fused page-score + Top-K kernels keep their candidate keys in a
+// per-thread `uint32_t key[SLOTS]` array, i.e. in VGPRs (thread `tid` owns the
+// keys at tid, tid + SPARSE_SEL_THREADS, ...).  SLOTS must therefore cover
+// ceil(max_pages / SPARSE_SEL_THREADS) for every page count the engine can be
+// asked for, and it is a *template* parameter so that the register cost is only
+// paid by contexts that need it:
+//
+//   slots   covers pages   covers tokens
+//      16       <=  4096       <=   262,144   (what the old cap clamped every -c to)
+//      32       <=  8192       <=   524,288   (SPARSE_MAX_PAGES)
+//
+// Bucket boundaries (exact): 16 -> [0, 4096], 32 -> [4097, 8192]; anything
+// beyond SPARSE_MAX_PAGES is rejected by the engine, and the static_assert
+// below keeps a future cap raise from silently truncating the candidate scan.
+//
+// 64/128-slot instantiations are deliberately NOT shipped: they need 35-165
+// SGPRs beyond the wave32 budget and spill, failing scripts/spill_audit.sh.
+// Reaching 917K/2M needs the select to stop holding one key per page in VGPRs
+// (windowed or re-read radix) -- a follow-up, not a constant change.
+//
+// NOTE on the boundary: the bucket follows meta.max_pages = ceil(max_ctx / 64),
+// not the candidate count (max_pages - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES),
+// so the documented "256k" run (-c 262848 = 4107 pages) lands in bucket 32 even
+// though only 4081 pages are ever scanned.  -c 262144 and below stay on 16.
+constexpr int SPARSE_SEL_THREADS      = 256;
+
+// Smallest bucket whose array covers ceil(pages / SPARSE_SEL_THREADS) keys per
+// thread (minimum 16, maximum 32 which is what SPARSE_MAX_PAGES requires).
+// __host__ __device__: the block Top-K kernels in kernels_sparse_global.hip call
+// it directly on their `max_pages` argument (runtime value, host callers get it
+// folded at compile time).
+__host__ __device__ constexpr int sparse_sel_slots(int pages) {
+    return (pages <= 16 * SPARSE_SEL_THREADS) ? 16 : 32;
+}
+
+static_assert(SPARSE_MAX_PAGES <= 32 * SPARSE_SEL_THREADS,
+              "SPARSE_MAX_PAGES exceeds the largest sparse_sel_slots() bucket: add a bucket "
+              "(and the matching, spill-free kernel instantiations) or the select kernels truncate");
+static_assert(sparse_sel_slots(SPARSE_MAX_PAGES) == 32, "cap must need the largest bucket");
+static_assert(sparse_sel_slots(4096) == 16 && sparse_sel_slots(4097) == 32,
+              "bucket boundaries moved");
 
 // Step 8G: keep prefill exact-dense up to 64K context so multi-turn agentic chats
 // never bake sparse-prefill selection errors into downstream KV vectors, and use a

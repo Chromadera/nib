@@ -16,6 +16,15 @@ namespace inkling {
 // Step 8A: widest speculative verify call (anchor + 7 drafts).
 static constexpr int MAX_VERIFY_TOKENS = 8;
 
+// Effective Quest page cap for a context: every scored page needs metadata, so
+// max_pages = ceil(max_ctx / 64) clamped to SPARSE_MAX_PAGES.  This is the value
+// that ends up in SparseGlobalPageMeta::max_pages, i.e. the input of
+// sparse_sel_slots() and of every page-index bound in the select kernels.
+inline int32_t sparse_pages_for_ctx(int32_t max_ctx) {
+    const int32_t pages = (max_ctx + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;
+    return (pages < SPARSE_MAX_PAGES) ? pages : SPARSE_MAX_PAGES;
+}
+
 struct EngineConfig {
     int32_t max_ctx       = 262144; // 256k default (global KV cache slots)
     int32_t swa_cap       = SWA_WINDOW + MAX_UBATCH; // 1536 ring buffer for SWA layers
@@ -158,6 +167,13 @@ public:
     int32_t current_pos()    const { return cur_pos_; }
     int32_t max_ctx()        const { return cfg_.max_ctx; }
     int32_t prefill_ubatch() const { return cfg_.prefill_ubatch; }
+    // Pages that carry Quest metadata (0 if the dense path is active): the
+    // `meta.max_pages` every sparse select kernel sees, and the input of
+    // sparse_sel_slots().
+    int32_t sparse_max_pages() const { return sparse_max_pages_; }
+    // Operator-visible one-liner for the select-slot bucket in force, e.g.
+    //   [sparse] select slots: 32 for 8192 page(s) (cap 8192 pages / 524288 tokens)
+    std::string sparse_select_slots_line() const;
     int32_t num_slots()      const { return cfg_.n_slots; }
     int32_t slot_ctx()       const { return slot_ctx_; }
     int32_t slot_pos(int slot) const {
@@ -440,6 +456,7 @@ private:
 
     // ---- Multi-slot continuous batching state ----
     int32_t        slot_ctx_ = 0;
+    int32_t        sparse_max_pages_ = 0;   // Quest page cap in force (0 = dense path)
     int32_t        slot_pos_[MAX_CONCURRENT_SLOTS] = {};
     int32_t        slot_span_[MAX_CONCURRENT_SLOTS] = {};
     // Extra per-slot SWA rings & short-conv histories for slots 1..n_slots-1

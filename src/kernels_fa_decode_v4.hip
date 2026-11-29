@@ -1021,7 +1021,7 @@ struct V4SelQ {
 
 // META_FMT: 0 = SPARSE_META_Q8 (int8 min/max, 2 x 16 B per lane per page),
 //           1 = SPARSE_META_Q4 (nibble-packed min|max, 1 x 16 B per lane).
-template <int GQA, int META_FMT, bool QLDS, bool CACHED>
+template <int GQA, int META_FMT, bool QLDS, bool CACHED, int SLOTS>
 __launch_bounds__(FA_V4_SEL_THREADS, 3) __attribute__((amdgpu_waves_per_eu(6, 6)))
 static __global__ void sparse_global_select_v4_kernel(
         const float * __restrict__ q,
@@ -1032,7 +1032,7 @@ static __global__ void sparse_global_select_v4_kernel(
         int32_t * __restrict__ n_selected,
         int32_t * __restrict__ done,
         int page_budget) {
-    constexpr int SEL_SLOTS = FA_V4_SEL_SLOTS;
+    constexpr int SEL_SLOTS = SLOTS;   // sparse_sel_slots() bucket, see sparse_global.h
 
     const int h    = (int)blockIdx.y;
     const int tid  = (int)threadIdx.x;
@@ -1446,6 +1446,39 @@ static inline int v4_clamp_splits(int n_splits) {
     return splits;
 }
 
+// ----------------------------------------------------------------------------
+// Slot-bucket dispatch for the fused page score + Top-K (see sparse_global.h).
+// The META_FMT / QLDS / CACHED switch nests inside the SLOTS switch: the bucket
+// is picked once per launch, so the kernel is instantiated per (bucket, mode).
+// ----------------------------------------------------------------------------
+template <int SLOTS>
+static inline void v4_launch_select(int q4, int q_lds, int cached,
+        const dim3 & grid, const dim3 & block, hipStream_t stream,
+        const float * q, const SparseGlobalPageMeta & meta, const StepMeta * d_meta,
+        float * page_scores, int32_t * selected_pages, int32_t * n_selected,
+        int32_t * select_done, int budget) {
+#define V4_SEL_LAUNCH(FMT, QL, CA)                                                          \
+    hipLaunchKernelGGL(                                                                     \
+        HIP_KERNEL_NAME(sparse_global_select_v4_kernel<GQA_RATIO, FMT, QL, CA, SLOTS>),      \
+        grid, block, 0, stream, q, meta, d_meta, page_scores,                               \
+        selected_pages, n_selected, select_done, budget)
+
+    if (q4) {
+        if (q_lds != 0) {
+            if (cached != 0) { V4_SEL_LAUNCH(1, true, true); } else { V4_SEL_LAUNCH(1, true, false); }
+        } else {
+            if (cached != 0) { V4_SEL_LAUNCH(1, false, true); } else { V4_SEL_LAUNCH(1, false, false); }
+        }
+    } else {
+        if (q_lds != 0) {
+            if (cached != 0) { V4_SEL_LAUNCH(0, true, true); } else { V4_SEL_LAUNCH(0, true, false); }
+        } else {
+            if (cached != 0) { V4_SEL_LAUNCH(0, false, true); } else { V4_SEL_LAUNCH(0, false, false); }
+        }
+    }
+#undef V4_SEL_LAUNCH
+}
+
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -1699,26 +1732,18 @@ void launch_sparse_global_select_v4(
     const dim3 grid((unsigned)chunks, N_HEAD_KV, 1);
     const dim3 block(FA_V4_SEL_THREADS, 1, 1);
 
-#define V4_SEL_LAUNCH(FMT, QL, CA)                                                            \
-    hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_select_v4_kernel<GQA_RATIO, FMT, QL, CA>), \
-        grid, block, 0, stream, q, meta, d_meta, scratch.page_scores,                      \
-        scratch.selected_pages, scratch.n_selected, select_done, budget)
-
-    const bool q4 = (meta.fmt == SPARSE_META_Q4);
-    if (q4) {
-        if (q_lds != 0) {
-            if (cached != 0) { V4_SEL_LAUNCH(1, true, true); } else { V4_SEL_LAUNCH(1, true, false); }
-        } else {
-            if (cached != 0) { V4_SEL_LAUNCH(1, false, true); } else { V4_SEL_LAUNCH(1, false, false); }
-        }
-    } else {
-        if (q_lds != 0) {
-            if (cached != 0) { V4_SEL_LAUNCH(0, true, true); } else { V4_SEL_LAUNCH(0, true, false); }
-        } else {
-            if (cached != 0) { V4_SEL_LAUNCH(0, false, true); } else { V4_SEL_LAUNCH(0, false, false); }
-        }
+    const int q4 = (meta.fmt == SPARSE_META_Q4) ? 1 : 0;
+    switch (sparse_sel_slots(meta.max_pages)) {
+        case 16:  v4_launch_select<16>(q4, q_lds, cached, grid, block, stream, q, meta,
+                      d_meta, scratch.page_scores, scratch.selected_pages,
+                      scratch.n_selected, select_done, budget); break;
+        case 32:  v4_launch_select<32>(q4, q_lds, cached, grid, block, stream, q, meta,
+                      d_meta, scratch.page_scores, scratch.selected_pages,
+                      scratch.n_selected, select_done, budget); break;
+        default:  v4_launch_select<32>(q4, q_lds, cached, grid, block, stream, q, meta,
+                      d_meta, scratch.page_scores, scratch.selected_pages,
+                      scratch.n_selected, select_done, budget); break;
     }
-#undef V4_SEL_LAUNCH
 }
 
 } // namespace inkling

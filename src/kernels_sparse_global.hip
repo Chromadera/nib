@@ -581,7 +581,8 @@ static __device__ void sparse_block_topk(
         int32_t * __restrict__ out_pages,
         uint32_t * s_hist,     // [SPARSE_TOPK_THREADS]
         int * s_ctl,           // [24]
-        int tid) {
+        int tid,
+        int slots) {           // sparse_sel_slots(max_pages): keys per thread
     const int lane = tid & 31;
     const int warp = tid >> 5;
 
@@ -598,8 +599,9 @@ static __device__ void sparse_block_topk(
         s_hist[tid] = 0u;
         __syncthreads();
 
-        #pragma unroll
-        for (int i = 0; i < SPARSE_TOPK_SLOTS; ++i) {
+        // No #pragma unroll: `slots` is a runtime bound, and this loop re-reads
+        // the score array (no VGPR key array here), so a plain loop is free.
+        for (int i = 0; i < slots; ++i) {
             const int idx = tid + i * SPARSE_TOPK_THREADS;
             if (idx < n_cand) {
                 const uint32_t key = sparse_score_key(scores[cand_begin + idx]);
@@ -654,8 +656,7 @@ static __device__ void sparse_block_topk(
     __syncthreads();
 
     int gt = 0, eq = 0;
-    #pragma unroll
-    for (int i = 0; i < SPARSE_TOPK_SLOTS; ++i) {
+    for (int i = 0; i < slots; ++i) {
         const int idx = tid + i * SPARSE_TOPK_THREADS;
         if (idx < n_cand) {
             const uint32_t key = sparse_score_key(scores[cand_begin + idx]);
@@ -700,8 +701,7 @@ static __device__ void sparse_block_topk(
     int weq = s_ctl[8 + warp] + (eq_inc - eq);
     const int n_gt = s_ctl[16];
 
-    #pragma unroll
-    for (int i = 0; i < SPARSE_TOPK_SLOTS; ++i) {
+    for (int i = 0; i < slots; ++i) {
         const int idx = tid + i * SPARSE_TOPK_THREADS;
         if (idx < n_cand) {
             const uint32_t key = sparse_score_key(scores[cand_begin + idx]);
@@ -764,7 +764,8 @@ static __global__ void sparse_topk_pages_decode_kernel(
     if (K > 0) {
         sparse_block_topk(page_scores + (size_t)h * (size_t)max_pages,
                           cand_begin, n_cand, K,
-                          out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid);
+                          out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid,
+                          sparse_sel_slots(max_pages));
     }
 }
 
@@ -823,7 +824,8 @@ static __global__ void sparse_topk_pages_prefill_kernel(
     if (K > 0) {
         sparse_block_topk(page_scores + ((size_t)qb * N_HEAD_KV + (size_t)h) * (size_t)max_pages,
                           cand_begin, n_cand, K,
-                          out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid);
+                          out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid,
+                          sparse_sel_slots(max_pages));
     }
 }
 
@@ -1809,11 +1811,13 @@ static __global__ void sparse_score_pages_prefill_wmma_kernel(
     if (cand_end <= cand_begin) {
         return;
     }
-    // Pages >= meta.max_pages (SPARSE_MAX_PAGES = 4096, i.e. positions >= 262,144
-    // at -c 262848) have no metadata: they are always inside the mandatory recent
-    // window, launch_kv_update_page_minmax_* never writes them, and reading them
-    // here walked past the end of the per-head metadata (the next head's pages or,
-    // for the last KV head, out of the allocation: GPU memory fault).
+    // Pages >= meta.max_pages have no metadata: they are always inside the
+    // mandatory recent window, launch_kv_update_page_minmax_* never writes them,
+    // and reading them here walked past the end of the per-head metadata (the
+    // next head's pages or, for the last KV head, out of the allocation: GPU
+    // memory fault).  meta.max_pages is the engine's per-slot page cap
+    // (min(max_ctx / SPARSE_PAGE_SIZE, SPARSE_MAX_PAGES)), so the clamp is
+    // relative to whatever cap the current build was configured with.
     const int pass1_end = min(min(q_pos_end / SPARSE_PAGE_SIZE + 1, n_pages), meta.max_pages);
 
     const int lane    = (int)threadIdx.x;        // 0..31

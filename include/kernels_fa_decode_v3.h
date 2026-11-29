@@ -226,14 +226,12 @@ constexpr int FA_V3_SWA_SPLITS     = 12;   // 12 x 8 KV heads =  96 CTAs
 constexpr int FA_V3_GLOBAL_SPLITS  = 16;   // 16 x 8 KV heads = 128 CTAs
 constexpr int FA_V3_SELECT_CHUNKS  = 36;   // 36 x 8 KV heads = 288 CTAs
 constexpr int FA_V3_MAX_SPLITS     = 32;   // split-K combine is one lane/split
-constexpr int FA_V3_SEL_THREADS    = 256;
-constexpr int FA_V3_SEL_SLOTS      = SPARSE_MAX_PAGES / FA_V3_SEL_THREADS; // 16
+constexpr int FA_V3_SEL_THREADS    = SPARSE_SEL_THREADS; // one candidate-key slot per thread
 constexpr int FA_V3_QKV_BLOCKS     = 288;  // == the barrier's shard totals
 constexpr int FA_V3_QKV_THREADS    = 256;
 
 static_assert(FA_V3_SWA_SPLITS    >= 1 && FA_V3_SWA_SPLITS    <= FA_V3_MAX_SPLITS, "split count");
 static_assert(FA_V3_GLOBAL_SPLITS >= 1 && FA_V3_GLOBAL_SPLITS <= FA_V3_MAX_SPLITS, "split count");
-static_assert(SPARSE_MAX_PAGES % FA_V3_SEL_THREADS == 0, "select slots");
 
 // ----------------------------------------------------------------------------
 // 1. SWA dense decode FA v3 (40 layers, window = SWA_WINDOW = 1024)

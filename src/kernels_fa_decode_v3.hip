@@ -926,8 +926,9 @@ static __global__ void inkling_fa_decode_sparse_global_v3_kernel(
 //   q+ + q- == q, so  sum_d q+ + sum_d q- == sum_d q.
 //   The shared page scale is applied once per page, after the sum.
 // Stage 2: last arriving chunk per head runs the v2 4-pass 8-bit radix select
-//   with the 16 candidate keys per thread held in VGPRs (exact, deterministic,
-//   ties broken in scan order).
+//   with the candidate keys per thread held in VGPRs (exact, deterministic,
+//   ties broken in scan order).  SEL_SLOTS is the sparse_sel_slots() bucket
+//   (16 for <= 4096 pages, see sparse_global.h).
 // ----------------------------------------------------------------------------
 static __device__ __forceinline__ uint32_t v3_score_key(float v) {
     const uint32_t b = __builtin_bit_cast(uint32_t, v);
@@ -941,7 +942,7 @@ struct V3SelQ {
     float   sum;      // sum_d (pos + neg) (fp16-consistent)
 };
 
-template <int GQA, int META_FMT>
+template <int GQA, int META_FMT, int SLOTS>
 __launch_bounds__(FA_V3_SEL_THREADS, 3) __attribute__((amdgpu_waves_per_eu(6, 6)))
 static __global__ void sparse_global_select_v3_kernel(
         const float * __restrict__ q,                 // [N_HEAD, HEAD_DIM]
@@ -952,7 +953,7 @@ static __global__ void sparse_global_select_v3_kernel(
         int32_t * __restrict__ n_selected,            // [N_HEAD_KV]
         int32_t * __restrict__ done,                  // [N_HEAD_KV] zeroed, self-resetting
         int page_budget) {
-    constexpr int SEL_SLOTS = FA_V3_SEL_SLOTS;
+    constexpr int SEL_SLOTS = SLOTS;   // sparse_sel_slots() bucket, see sparse_global.h
 
     const int h    = (int)blockIdx.y;
     const int tid  = (int)threadIdx.x;
@@ -1908,6 +1909,20 @@ static inline bool v3_qkv_shape_ok() {
     return cached == 1;
 }
 
+// ----------------------------------------------------------------------------
+// Slot-bucket dispatch for the fused page score + Top-K (see sparse_global.h).
+// ----------------------------------------------------------------------------
+template <int META_FMT, int SLOTS>
+static inline void v3_launch_select(const dim3 & grid, const dim3 & block,
+        hipStream_t stream,
+        const float * q, const SparseGlobalPageMeta & meta, const StepMeta * d_meta,
+        float * page_scores, int32_t * selected_pages, int32_t * n_selected,
+        int32_t * select_done, int budget) {
+    hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_select_v3_kernel<GQA_RATIO, META_FMT, SLOTS>),
+        grid, block, 0, stream, q, meta, d_meta, page_scores,
+        selected_pages, n_selected, select_done, budget);
+}
+
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -1974,14 +1989,25 @@ void launch_sparse_global_select_v3(
 
     const dim3 grid(FA_V3_SELECT_CHUNKS, N_HEAD_KV, 1);
     const dim3 block(FA_V3_SEL_THREADS, 1, 1);
-    if (q4) {
-        hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_select_v3_kernel<GQA_RATIO, SPARSE_META_Q4>),
-            grid, block, 0, stream, q, meta, d_meta, scratch.page_scores,
-            scratch.selected_pages, scratch.n_selected, select_done, budget);
-    } else {
-        hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_select_v3_kernel<GQA_RATIO, SPARSE_META_Q8>),
-            grid, block, 0, stream, q, meta, d_meta, scratch.page_scores,
-            scratch.selected_pages, scratch.n_selected, select_done, budget);
+    switch (sparse_sel_slots(meta.max_pages)) {
+        case 16:
+            if (q4) v3_launch_select<SPARSE_META_Q4, 16>(grid, block, stream, q, meta, d_meta,
+                        scratch.page_scores, scratch.selected_pages, scratch.n_selected,
+                        select_done, budget);
+            else    v3_launch_select<SPARSE_META_Q8, 16>(grid, block, stream, q, meta, d_meta,
+                        scratch.page_scores, scratch.selected_pages, scratch.n_selected,
+                        select_done, budget);
+            break;
+        case 32:
+        default:
+            if (q4) v3_launch_select<SPARSE_META_Q4, 32>(grid, block, stream, q, meta, d_meta,
+                        scratch.page_scores, scratch.selected_pages, scratch.n_selected,
+                        select_done, budget);
+            else    v3_launch_select<SPARSE_META_Q8, 32>(grid, block, stream, q, meta, d_meta,
+                        scratch.page_scores, scratch.selected_pages, scratch.n_selected,
+                        select_done, budget);
+            break;
+    }
     }
 }
 

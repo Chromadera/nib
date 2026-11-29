@@ -1523,6 +1523,12 @@ public:
                       cfg_.kv_type_name.c_str(), cfg_.sparse_pages, drafter_ ? "ON" : "OFF",
                       drafter_ ? drafter_->ctx() : 0, vision_ ? "ON" : "OFF", total_vram_gib());
         add_log("INFO", buf);
+        if (cfg_.sparse_pages > 0) {
+            // Exactly one line per process (not per request/layer): the bucket
+            // the select kernels were instantiated for, mirroring the engine's
+            // startup printf into the telemetry/UI log.
+            add_log("INFO", eng_.sparse_select_slots_line());
+        }
     }
 
     ~InklingServer() {

@@ -4,6 +4,7 @@
 // Self-contained, weight-free, low-VRAM (<200 MiB peak) correctness and
 // coherence verification suite covering every RDNA3/RDNA4 architecture-specific
 // code path in Nib:
+//   0. Sparse select-slot bucket table (host only; guards the VGPR key array)
 //   1. Raw Wave32 FP16 WMMA 16x16x16 + nib_pack_p_frag chained GEMM
 //   2. Dense SoA Q8_0 WMMA GEMM & QKV3 (tail + full tiles)
 //   3. Grouped MoE NVFP4 & Q8_0 WMMA Prefill (SITU + weighted combine + sconv)
@@ -175,6 +176,66 @@ test_raw_wmma_kernel(const __half * __restrict__ A,   // [16, 16] row-major
         const int row = nib_wmma_c_row(half_w, i);
         O_out[row * 16 + l16] = o_acc[i];
     }
+}
+
+// ============================================================================
+// Suite 0: sparse select-slot bucketing (host only, no GPU work)
+// ============================================================================
+// The fused page-score + Top-K kernels hold `uint32_t key[SLOTS]` in VGPRs with
+// SLOTS = sparse_sel_slots(meta.max_pages), so a bucket that does not cover the
+// page cap silently truncates the candidate scan (the K-th page could then be
+// anything).  These checks pin the boundaries and the coverage invariant; the
+// compiler-side twin is the static_assert block in include/sparse_global.h.
+int run_test_sparse_select_slots() {
+    int bad = 0;
+    const int buckets[2] = {16, 32};
+
+    // (a) exact bucket boundaries (in pages, and in tokens at 64 tokens/page)
+    struct Case { int pages; int want; };
+    const Case cases[] = {
+        {0, 16}, {1, 16}, {4096, 16}, {4097, 32}, {8192, 32}, {SPARSE_MAX_PAGES, 32},
+    };
+    for (const Case & c : cases) {
+        const int got = sparse_sel_slots(c.pages);
+        if (got != c.want) {
+            std::printf("  [FAIL] sparse_sel_slots(%d) = %d, want %d\n", c.pages, got, c.want);
+            ++bad;
+        }
+    }
+
+    // (b) coverage + minimality over the whole range the engine can request:
+    //     slots * SPARSE_SEL_THREADS >= pages, and one bucket smaller would not
+    //     cover it (so the buckets really are the cheapest covering sizes).
+    for (int pages = 0; pages <= SPARSE_MAX_PAGES; ++pages) {
+        const int s = sparse_sel_slots(pages);
+        const bool is_bucket = (s == 16 || s == 32);
+        if (!is_bucket || s * SPARSE_SEL_THREADS < pages ||
+            (s > 16 && (s / 2) * SPARSE_SEL_THREADS >= pages)) {
+            std::printf("  [FAIL] sparse_sel_slots(%d) = %d: bucket/coverage/minimality\n", pages, s);
+            ++bad;
+            break;
+        }
+    }
+
+    // (c) the key array must hold every candidate page: a select kernel scans
+    //     pages [SPARSE_SINK_PAGES, n_pages - SPARSE_RECENT_PAGES), and the
+    //     largest bucket is what the dispatch `default:` case instantiates.
+    const int max_cand = SPARSE_MAX_PAGES - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES;
+    if (max_cand > 32 * SPARSE_SEL_THREADS) {
+        std::printf("  [FAIL] %d candidate pages do not fit 32 slots\n", max_cand);
+        ++bad;
+    }
+    if (buckets[1] * SPARSE_SEL_THREADS < SPARSE_MAX_PAGES) {
+        std::printf("  [FAIL] largest bucket %d covers only %d of %d pages\n",
+                    buckets[1], buckets[1] * SPARSE_SEL_THREADS, SPARSE_MAX_PAGES);
+        ++bad;
+    }
+
+    const bool ok = (bad == 0);
+    std::printf("[%s] 0. Sparse select-slot buckets (cap %d pages / %d tokens, threads %d)\n",
+                ok ? "PASS" : "FAIL", SPARSE_MAX_PAGES, SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE,
+                SPARSE_SEL_THREADS);
+    return ok;
 }
 
 bool run_test_raw_wmma(hipStream_t stream) {
@@ -1464,6 +1525,7 @@ int main() {
     HIP_CHECK(hipStreamCreate(&stream));
 
     int fails = 0;
+    if (!run_test_sparse_select_slots())      ++fails;
     if (!run_test_raw_wmma(stream))           ++fails;
     if (!run_test_dense_wmma(stream))         ++fails;
     if (!run_test_moe_wmma(stream))           ++fails;
@@ -1473,7 +1535,7 @@ int main() {
     if (!run_test_vision_wmma(stream))        ++fails;
     if (!run_test_coherence(stream))          ++fails;
     if (!run_test_coresident_safety(stream))  ++fails;
-    int n_suites = 9;
+    int n_suites = 10;
 #if NIB_FP8_CODEGEN   // host pass (main() is host code; gfx11 device passes never see the suites)
     if (rdna4_fp8_prefill_supported()) {
         fails += run_rdna4_fp8_suites(stream, &n_suites);
