@@ -1021,7 +1021,8 @@ struct V4SelQ {
 
 // META_FMT: 0 = SPARSE_META_Q8 (int8 min/max, 2 x 16 B per lane per page),
 //           1 = SPARSE_META_Q4 (nibble-packed min|max, 1 x 16 B per lane).
-template <int GQA, int META_FMT, bool QLDS, bool CACHED, int SLOTS>
+// SLOTS / REREAD: as in sparse_global_select_v2_kernel (sparse_global.h).
+template <int GQA, int META_FMT, bool QLDS, bool CACHED, int SLOTS, bool REREAD>
 __launch_bounds__(FA_V4_SEL_THREADS, 3) __attribute__((amdgpu_waves_per_eu(6, 6)))
 static __global__ void sparse_global_select_v4_kernel(
         const float * __restrict__ q,
@@ -1261,14 +1262,35 @@ static __global__ void sparse_global_select_v4_kernel(
     }
 
     constexpr int NTHR = FA_V4_SEL_THREADS;
+    // Candidate keys.  Register path (!REREAD): SEL_SLOTS per thread, ONE global
+    // read, kept in VGPRs across all four radix passes.  Re-read path (REREAD,
+    // more than 32 * NTHR pages): no array at all -- every pass recomputes the key
+    // from page_scores (see sparse_global.h).
     uint32_t key[SEL_SLOTS];
-    #pragma unroll
-    for (int i = 0; i < SEL_SLOTS; ++i) {
-        const int idx = tid + i * NTHR;
-        key[i] = (idx < n_cand)
-            ? v4_score_key(page_scores[hbase + (size_t)(cand_begin + idx)])
-            : 0u;
+    if constexpr (!REREAD) {
+        #pragma unroll
+        for (int i = 0; i < SEL_SLOTS; ++i) {
+            const int idx = tid + i * NTHR;
+            key[i] = (idx < n_cand)
+                ? v4_score_key(page_scores[hbase + (size_t)(cand_begin + idx)])
+                : 0u;
+        }
     }
+    // Slots this thread scans: the array size when it exists, otherwise a runtime
+    // bound (never 0: n_cand >= 1 whenever K > 0).
+    const int nsl = REREAD ? ((n_cand + NTHR - 1) / NTHR) : SEL_SLOTS;
+    // The only accessor for a candidate key.  VGPR read when the array exists, one
+    // score read otherwise; the radix/emit loops below are peeled per mode because
+    // the register path must stay fully unrolled while the re-read path must stay
+    // a plain loop (unrolling a runtime trip count is what blew the SGPR budget at
+    // 64/128 slots).
+    auto k_at = [&](int i, int idx) -> uint32_t {
+        if constexpr (REREAD) {
+            return v4_score_key(page_scores[hbase + (size_t)(cand_begin + idx)]);
+        } else {
+            return key[i];
+        }
+    };
 
     if (tid == 0) {
         s_ctl[8] = 0;
@@ -1282,13 +1304,26 @@ static __global__ void sparse_global_select_v4_kernel(
         s_hist[tid] = 0u;
         __syncthreads();
 
-        #pragma unroll
-        for (int i = 0; i < SEL_SLOTS; ++i) {
-            const int idx = tid + i * NTHR;
-            if (idx < n_cand) {
-                const uint32_t k = key[i];
-                if (shift == 24 || ((k >> (shift + 8)) == (prefix >> (shift + 8)))) {
-                    atomicAdd(&s_hist[(k >> shift) & 0xFFu], 1u);
+        if constexpr (REREAD) {
+            #pragma unroll 1
+            for (int i = 0; i < nsl; ++i) {
+                const int idx = tid + i * NTHR;
+                if (idx < n_cand) {
+                    const uint32_t k = k_at(i, idx);
+                    if (shift == 24 || ((k >> (shift + 8)) == (prefix >> (shift + 8)))) {
+                        atomicAdd(&s_hist[(k >> shift) & 0xFFu], 1u);
+                    }
+                }
+            }
+        } else {
+            #pragma unroll
+            for (int i = 0; i < SEL_SLOTS; ++i) {
+                const int idx = tid + i * NTHR;
+                if (idx < n_cand) {
+                    const uint32_t k = k_at(i, idx);
+                    if (shift == 24 || ((k >> (shift + 8)) == (prefix >> (shift + 8)))) {
+                        atomicAdd(&s_hist[(k >> shift) & 0xFFu], 1u);
+                    }
                 }
             }
         }
@@ -1332,14 +1367,30 @@ static __global__ void sparse_global_select_v4_kernel(
     }
 
     int gt = 0, eq = 0;
-    #pragma unroll
-    for (int i = 0; i < SEL_SLOTS; ++i) {
-        const int idx = tid + i * NTHR;
-        if (idx < n_cand) {
-            if (key[i] > prefix) {
-                ++gt;
-            } else if (key[i] == prefix) {
-                ++eq;
+    if constexpr (REREAD) {
+        #pragma unroll 1
+        for (int i = 0; i < nsl; ++i) {
+            const int idx = tid + i * NTHR;
+            if (idx < n_cand) {
+                const uint32_t k = k_at(i, idx);
+                if (k > prefix) {
+                    ++gt;
+                } else if (k == prefix) {
+                    ++eq;
+                }
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int i = 0; i < SEL_SLOTS; ++i) {
+            const int idx = tid + i * NTHR;
+            if (idx < n_cand) {
+                const uint32_t k = k_at(i, idx);
+                if (k > prefix) {
+                    ++gt;
+                } else if (k == prefix) {
+                    ++eq;
+                }
             }
         }
     }
@@ -1376,15 +1427,32 @@ static __global__ void sparse_global_select_v4_kernel(
     int weq = s_ctl[8 + warp] + (eq_inc - eq);
     const int n_gt = s_ctl[16];
 
-    #pragma unroll
-    for (int i = 0; i < SEL_SLOTS; ++i) {
-        const int idx = tid + i * NTHR;
-        if (idx < n_cand) {
-            if (key[i] > prefix) {
-                out[SPARSE_SINK_PAGES + wgt++] = cand_begin + idx;
-            } else if (key[i] == prefix && weq < need) {
-                out[SPARSE_SINK_PAGES + n_gt + weq] = cand_begin + idx;
-                ++weq;
+    if constexpr (REREAD) {
+        #pragma unroll 1
+        for (int i = 0; i < nsl; ++i) {
+            const int idx = tid + i * NTHR;
+            if (idx < n_cand) {
+                const uint32_t k = k_at(i, idx);
+                if (k > prefix) {
+                    out[SPARSE_SINK_PAGES + wgt++] = cand_begin + idx;
+                } else if (k == prefix && weq < need) {
+                    out[SPARSE_SINK_PAGES + n_gt + weq] = cand_begin + idx;
+                    ++weq;
+                }
+            }
+        }
+    } else {
+        #pragma unroll
+        for (int i = 0; i < SEL_SLOTS; ++i) {
+            const int idx = tid + i * NTHR;
+            if (idx < n_cand) {
+                const uint32_t k = k_at(i, idx);
+                if (k > prefix) {
+                    out[SPARSE_SINK_PAGES + wgt++] = cand_begin + idx;
+                } else if (k == prefix && weq < need) {
+                    out[SPARSE_SINK_PAGES + n_gt + weq] = cand_begin + idx;
+                    ++weq;
+                }
             }
         }
     }
@@ -1448,10 +1516,11 @@ static inline int v4_clamp_splits(int n_splits) {
 
 // ----------------------------------------------------------------------------
 // Slot-bucket dispatch for the fused page score + Top-K (see sparse_global.h).
-// The META_FMT / QLDS / CACHED switch nests inside the SLOTS switch: the bucket
-// is picked once per launch, so the kernel is instantiated per (bucket, mode).
+// The META_FMT / QLDS / CACHED switch nests inside the SLOTS/REREAD choice: both
+// are picked once per launch, so the kernel is instantiated per (mode, bucket,
+// meta fmt, q-lds, kv-cached).
 // ----------------------------------------------------------------------------
-template <int SLOTS>
+template <int SLOTS, bool REREAD>
 static inline void v4_launch_select(int q4, int q_lds, int cached,
         const dim3 & grid, const dim3 & block, hipStream_t stream,
         const float * q, const SparseGlobalPageMeta & meta, const StepMeta * d_meta,
@@ -1459,7 +1528,7 @@ static inline void v4_launch_select(int q4, int q_lds, int cached,
         int32_t * select_done, int budget) {
 #define V4_SEL_LAUNCH(FMT, QL, CA)                                                          \
     hipLaunchKernelGGL(                                                                     \
-        HIP_KERNEL_NAME(sparse_global_select_v4_kernel<GQA_RATIO, FMT, QL, CA, SLOTS>),      \
+        HIP_KERNEL_NAME(sparse_global_select_v4_kernel<GQA_RATIO, FMT, QL, CA, SLOTS, REREAD>), \
         grid, block, 0, stream, q, meta, d_meta, page_scores,                               \
         selected_pages, n_selected, select_done, budget)
 
@@ -1733,16 +1802,20 @@ void launch_sparse_global_select_v4(
     const dim3 block(FA_V4_SEL_THREADS, 1, 1);
 
     const int q4 = (meta.fmt == SPARSE_META_Q4) ? 1 : 0;
-    switch (sparse_sel_slots(meta.max_pages)) {
-        case 16:  v4_launch_select<16>(q4, q_lds, cached, grid, block, stream, q, meta,
-                      d_meta, scratch.page_scores, scratch.selected_pages,
-                      scratch.n_selected, select_done, budget); break;
-        case 32:  v4_launch_select<32>(q4, q_lds, cached, grid, block, stream, q, meta,
-                      d_meta, scratch.page_scores, scratch.selected_pages,
-                      scratch.n_selected, select_done, budget); break;
-        default:  v4_launch_select<32>(q4, q_lds, cached, grid, block, stream, q, meta,
-                      d_meta, scratch.page_scores, scratch.selected_pages,
-                      scratch.n_selected, select_done, budget); break;
+    if (sparse_select_reread(meta.max_pages)) {
+        // Above the largest register bucket: no key array, so the SLOTS argument
+        // makes no difference (verified: same VGPR count for <16,true>/<32,true>).
+        v4_launch_select<16, true>(q4, q_lds, cached, grid, block, stream, q, meta,
+            d_meta, scratch.page_scores, scratch.selected_pages,
+            scratch.n_selected, select_done, budget);
+    } else if (sparse_sel_slots(meta.max_pages) == 16) {
+        v4_launch_select<16, false>(q4, q_lds, cached, grid, block, stream, q, meta,
+            d_meta, scratch.page_scores, scratch.selected_pages,
+            scratch.n_selected, select_done, budget);
+    } else {
+        v4_launch_select<32, false>(q4, q_lds, cached, grid, block, stream, q, meta,
+            d_meta, scratch.page_scores, scratch.selected_pages,
+            scratch.n_selected, select_done, budget);
     }
 }
 

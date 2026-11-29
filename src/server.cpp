@@ -1524,9 +1524,9 @@ public:
                       drafter_ ? drafter_->ctx() : 0, vision_ ? "ON" : "OFF", total_vram_gib());
         add_log("INFO", buf);
         if (cfg_.sparse_pages > 0) {
-            // Exactly one line per process (not per request/layer): the bucket
-            // the select kernels were instantiated for, mirroring the engine's
-            // startup printf into the telemetry/UI log.
+            // Exactly one line per process (not per request/layer): the select
+            // mode (register bucket / re-read) the kernels were instantiated
+            // for, mirroring the engine's startup printf into the log.
             add_log("INFO", eng_.sparse_select_slots_line());
         }
     }

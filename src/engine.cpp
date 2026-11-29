@@ -260,9 +260,9 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
                     (double)weights_.host_pinned_bytes / (1024.0 * 1024.0));
     }
     if (cfg_.sparse_pages > 0) {
-        // One line per process: which select-slot bucket the fused page-score +
-        // Top-K kernels are instantiated for (the server also mirrors it into
-        // its telemetry log via InklingEngine::sparse_select_slots_line()).
+        // One line per process: which select mode (register bucket or re-read) the
+        // fused page-score + Top-K kernels are instantiated for (the server also
+        // mirrors it into its telemetry log via sparse_select_slots_line()).
         std::printf("%s\n", sparse_select_slots_line().c_str());
     }
     if (cfg_.report_state_estimate) {
@@ -303,10 +303,16 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
 std::string InklingEngine::sparse_select_slots_line() const {
     const int pages = sparse_max_pages_;
     char b[192];
-    std::snprintf(b, sizeof(b),
-                  "[sparse] select slots: %d for %d page(s) (cap %d pages / %d tokens)",
-                  sparse_sel_slots(pages), pages,
-                  (int)SPARSE_MAX_PAGES, (int)(SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE));
+    if (sparse_select_reread(pages)) {
+        std::snprintf(b, sizeof(b),
+                      "[sparse] select slots: re-read for %d page(s) (cap %d pages / %d tokens)",
+                      pages, (int)SPARSE_MAX_PAGES,
+                      (int)(SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE));
+    } else {
+        std::snprintf(b, sizeof(b),
+                      "[sparse] select slots: %d (register) for %d page(s)",
+                      sparse_sel_slots(pages), pages);
+    }
     return std::string(b);
 }
 

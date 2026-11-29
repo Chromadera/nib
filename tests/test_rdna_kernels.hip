@@ -179,62 +179,89 @@ test_raw_wmma_kernel(const __half * __restrict__ A,   // [16, 16] row-major
 }
 
 // ============================================================================
-// Suite 0: sparse select-slot bucketing (host only, no GPU work)
+// Suite 0: sparse select mode bucketing (host only, no GPU work)
 // ============================================================================
 // The fused page-score + Top-K kernels hold `uint32_t key[SLOTS]` in VGPRs with
-// SLOTS = sparse_sel_slots(meta.max_pages), so a bucket that does not cover the
-// page cap silently truncates the candidate scan (the K-th page could then be
-// anything).  These checks pin the boundaries and the coverage invariant; the
-// compiler-side twin is the static_assert block in include/sparse_global.h.
+// SLOTS = sparse_sel_slots(meta.max_pages) while the page count fits a register
+// bucket, and switch to re-read (sparse_select_reread, no array at all) above
+// it.  A register bucket that does not cover its page range, or a re-read range
+// that is not exactly the complement of the buckets, silently truncates the
+// candidate scan (the K-th page could then be anything).  These checks pin the
+// boundaries and the coverage invariant; the compiler-side twin is the
+// static_assert block in include/sparse_global.h.
 int run_test_sparse_select_slots() {
     int bad = 0;
-    const int buckets[2] = {16, 32};
+    const int reg_pages = 32 * SPARSE_SEL_THREADS;   // last page count with a key array
 
-    // (a) exact bucket boundaries (in pages, and in tokens at 64 tokens/page)
-    struct Case { int pages; int want; };
+    // (a) exact mode boundaries (in pages, and in tokens at 64 tokens/page)
+    struct Case { int pages; int slots; bool reread; };
     const Case cases[] = {
-        {0, 16}, {1, 16}, {4096, 16}, {4097, 32}, {8192, 32}, {SPARSE_MAX_PAGES, 32},
+        {0, 16, false}, {1, 16, false}, {4095, 16, false}, {4096, 16, false},
+        {4097, 32, false}, {8192, 32, false}, {8193, 32, true},
+        {12288, 32, true}, {SPARSE_MAX_PAGES, 32, true},
     };
     for (const Case & c : cases) {
         const int got = sparse_sel_slots(c.pages);
-        if (got != c.want) {
-            std::printf("  [FAIL] sparse_sel_slots(%d) = %d, want %d\n", c.pages, got, c.want);
+        if (got != c.slots) {
+            std::printf("  [FAIL] sparse_sel_slots(%d) = %d, want %d\n", c.pages, got, c.slots);
+            ++bad;
+        }
+        if (sparse_select_reread(c.pages) != c.reread) {
+            std::printf("  [FAIL] sparse_select_reread(%d) = %d, want %d\n",
+                        c.pages, (int)sparse_select_reread(c.pages), (int)c.reread);
             ++bad;
         }
     }
 
-    // (b) coverage + minimality over the whole range the engine can request:
-    //     slots * SPARSE_SEL_THREADS >= pages, and one bucket smaller would not
-    //     cover it (so the buckets really are the cheapest covering sizes).
-    for (int pages = 0; pages <= SPARSE_MAX_PAGES; ++pages) {
+    // (b) register range: coverage + minimality over every page count that keeps
+    //     a key array -- slots * SPARSE_SEL_THREADS >= pages, and one bucket
+    //     smaller would not cover it (so the buckets are the cheapest covering
+    //     sizes), and re-read must be off throughout.
+    for (int pages = 0; pages <= reg_pages; ++pages) {
         const int s = sparse_sel_slots(pages);
         const bool is_bucket = (s == 16 || s == 32);
         if (!is_bucket || s * SPARSE_SEL_THREADS < pages ||
-            (s > 16 && (s / 2) * SPARSE_SEL_THREADS >= pages)) {
+            (s > 16 && (s / 2) * SPARSE_SEL_THREADS >= pages) ||
+            sparse_select_reread(pages)) {
             std::printf("  [FAIL] sparse_sel_slots(%d) = %d: bucket/coverage/minimality\n", pages, s);
             ++bad;
             break;
         }
     }
 
-    // (c) the key array must hold every candidate page: a select kernel scans
-    //     pages [SPARSE_SINK_PAGES, n_pages - SPARSE_RECENT_PAGES), and the
-    //     largest bucket is what the dispatch `default:` case instantiates.
+    // (c) re-read range: exactly the complement of the register buckets, all the
+    //     way to the cap.  The kernels scan pages [SPARSE_SINK_PAGES,
+    //     n_pages - SPARSE_RECENT_PAGES) with a runtime slot bound of
+    //     ceil(n_cand / SPARSE_SEL_THREADS), which has to cover the largest
+    //     candidate count the cap allows -- that is the number of keys/thread a
+    //     register array would have needed, and the reason re-read exists.
     const int max_cand = SPARSE_MAX_PAGES - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES;
-    if (max_cand > 32 * SPARSE_SEL_THREADS) {
-        std::printf("  [FAIL] %d candidate pages do not fit 32 slots\n", max_cand);
+    const int max_slots = (max_cand + SPARSE_SEL_THREADS - 1) / SPARSE_SEL_THREADS;
+    for (int pages = reg_pages + 1; pages <= SPARSE_MAX_PAGES; ++pages) {
+        const int n_cand = pages - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES;
+        const int slots = (n_cand + SPARSE_SEL_THREADS - 1) / SPARSE_SEL_THREADS;
+        if (!sparse_select_reread(pages) || slots * SPARSE_SEL_THREADS < n_cand) {
+            std::printf("  [FAIL] re-read %d page(s): slots %d cover %d of %d\n",
+                        pages, slots, slots * SPARSE_SEL_THREADS, n_cand);
+            ++bad;
+            break;
+        }
+    }
+    if (max_slots <= 32) {
+        std::printf("  [FAIL] re-read cap needs only %d slots: the register path would do\n",
+                    max_slots);
         ++bad;
     }
-    if (buckets[1] * SPARSE_SEL_THREADS < SPARSE_MAX_PAGES) {
-        std::printf("  [FAIL] largest bucket %d covers only %d of %d pages\n",
-                    buckets[1], buckets[1] * SPARSE_SEL_THREADS, SPARSE_MAX_PAGES);
+    if (SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE != 2097152) {
+        std::printf("  [FAIL] cap is %d tokens, want 2097152\n",
+                    SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE);
         ++bad;
     }
 
     const bool ok = (bad == 0);
-    std::printf("[%s] 0. Sparse select-slot buckets (cap %d pages / %d tokens, threads %d)\n",
-                ok ? "PASS" : "FAIL", SPARSE_MAX_PAGES, SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE,
-                SPARSE_SEL_THREADS);
+    std::printf("[%s] 0. Sparse select modes (register <= %d pages, re-read <= %d, cap %d pages / %d tokens, threads %d)\n",
+                ok ? "PASS" : "FAIL", reg_pages, SPARSE_MAX_PAGES,
+                SPARSE_MAX_PAGES, SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE, SPARSE_SEL_THREADS);
     return ok;
 }
 
