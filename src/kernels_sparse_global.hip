@@ -572,7 +572,8 @@ static __global__ void sparse_qblock_minmax_prefill_kernel(
 // ----------------------------------------------------------------------------
 // Stage 2: exact deterministic block-wide Top-K (radix select on the bit key)
 // ----------------------------------------------------------------------------
-
+// This select never held a key array: every pass re-reads `scores`, so `slots`
+// is a plain runtime bound and the kernel scales with the candidate count.
 static __device__ void sparse_block_topk(
         const float * __restrict__ scores,
         int cand_begin,
@@ -582,7 +583,7 @@ static __device__ void sparse_block_topk(
         uint32_t * s_hist,     // [SPARSE_TOPK_THREADS]
         int * s_ctl,           // [24]
         int tid,
-        int slots) {           // sparse_sel_slots(max_pages): keys per thread
+        int slots) {           // ceil(n_cand / SPARSE_TOPK_THREADS): keys per thread
     const int lane = tid & 31;
     const int warp = tid >> 5;
 
@@ -765,7 +766,7 @@ static __global__ void sparse_topk_pages_decode_kernel(
         sparse_block_topk(page_scores + (size_t)h * (size_t)max_pages,
                           cand_begin, n_cand, K,
                           out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid,
-                          sparse_sel_slots(max_pages));
+                          (n_cand + SPARSE_TOPK_THREADS - 1) / SPARSE_TOPK_THREADS);
     }
 }
 
@@ -825,7 +826,7 @@ static __global__ void sparse_topk_pages_prefill_kernel(
         sparse_block_topk(page_scores + ((size_t)qb * N_HEAD_KV + (size_t)h) * (size_t)max_pages,
                           cand_begin, n_cand, K,
                           out + SPARSE_SINK_PAGES, s_hist, s_ctl, tid,
-                          sparse_sel_slots(max_pages));
+                          (n_cand + SPARSE_TOPK_THREADS - 1) / SPARSE_TOPK_THREADS);
     }
 }
 
