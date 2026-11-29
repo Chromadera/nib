@@ -173,7 +173,7 @@ public:
     int32_t sparse_max_pages() const { return sparse_max_pages_; }
     // Operator-visible one-liner for the select mode in force, e.g.
     //   [sparse] select slots: 32 (register) for 8192 page(s)
-    //   [sparse] select slots: re-read for 14336 page(s) (cap 32768 pages / 2097152 tokens)
+    //   [sparse] select slots: re-read for 16384 page(s) (cap 16384 pages / 1048576 tokens)
     std::string sparse_select_slots_line() const;
     int32_t num_slots()      const { return cfg_.n_slots; }
     int32_t slot_ctx()       const { return slot_ctx_; }

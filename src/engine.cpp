@@ -210,8 +210,8 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
     // Quest block-sparse Global attention: all pages that may ever be scored are
     // capped at SPARSE_MAX_PAGES; the trailing SPARSE_RECENT_PAGES pages are always
     // selected from raw KV (no min/max metadata), which sets a hard
-    // (SPARSE_MAX_PAGES + SPARSE_RECENT_PAGES) * 64 = 2,098,688-token
-    // limit for the sparse path.
+    // (SPARSE_MAX_PAGES + SPARSE_RECENT_PAGES) * 64 = (16384 + 24) * 64 =
+    // 1,050,112-token limit for the sparse path.
     if (cfg_.sparse_pages > 0) {
         sparse_max_pages_ = sparse_pages_for_ctx(cfg_.max_ctx);
         const int64_t max_pages_needed = ((int64_t)cfg_.max_ctx + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;

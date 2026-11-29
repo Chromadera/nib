@@ -10,8 +10,10 @@ namespace inkling {
 // Quest-Style Query-Aware Block-Sparse Global Attention (Step 7C)
 // ============================================================================
 //
-// Global layers (8 KV slots) attend over the full context: up to 2M tokens
-// = SPARSE_MAX_PAGES = 32768 pages of metadata.  Tokens are
+// Global layers (8 KV slots) attend over the full context: up to 1M tokens
+// = SPARSE_MAX_PAGES = 16384 pages of metadata (1M is the officially supported
+// maximum; the model itself loses track before that, but the mechanism holds).
+// Tokens are
 // grouped into fixed pages of SPARSE_PAGE_SIZE = 64 consecutive positions
 // (which matches the WMMA prefill key tile BC = 64 exactly).
 //
@@ -41,23 +43,23 @@ namespace inkling {
 // Metadata cost: N_HEAD_KV * max_pages * (2*128 + 2) B
 //   @ 256k (max_pages =  4096):  8 *  4096 * 258 B =  8,454,144 B =  8.06 MiB/slot
 //   @ 512k (max_pages =  8192):  8 *  8192 * 258 B = 16,908,288 B = 16.13 MiB/slot
-//   @   2M (max_pages = 32768):  8 * 32768 * 258 B = 67,633,152 B = 64.50 MiB/slot
-//   across the 8 Global slots: 541.1 MB (516.0 MiB) at the 2M cap.
+//   @   1M (max_pages = 16384):  8 * 16384 * 258 B = 33,816,576 B = 32.25 MiB/slot
+//   across the 8 Global slots: 270.5 MB (258.0 MiB) at the 1M cap.
 //
 // Scratch cost (shared by all layers AND all decode slots: ONE instance,
 // independent of the select mode the kernels are instantiated for):
-//   page_scores      8 * 8 * 32768 * 4 B         = 8,388,608 B   ([qb][N_HEAD_KV][max_pages])
+//   page_scores      8 * 8 * 16384 * 4 B         = 4,194,304 B   ([qb][N_HEAD_KV][max_pages])
 //   q_min / q_max    8 * 8 * 3 * 128 * 4 B each  =   196,608 B together
 //   selected_pages   8 * 8 * 256 * 4 B           =    65,536 B   (SPARSE_MAX_SELECTED entries)
 //   n_selected       8 * 8 * 4 B                 =       256 B
-//                                          total = 8,651,008 B (8.25 MiB)
+//                                          total = 4,456,704 B (4.25 MiB)
 // (the pre-change block printed selected_pages as 128 entries = 32,768 B and a
 //  1,278,208 B total; SPARSE_MAX_SELECTED has always been 256 -- the number
 //  above is what sparse_global_scratch_bytes() actually allocates.)
 // ============================================================================
 
 constexpr int SPARSE_PAGE_SIZE        = 64;
-constexpr int SPARSE_MAX_PAGES        = 2097152 / SPARSE_PAGE_SIZE;       // 32768 pages = 2M tokens
+constexpr int SPARSE_MAX_PAGES        = 1048576 / SPARSE_PAGE_SIZE;       // 16384 pages = 1M tokens
 constexpr int SPARSE_MAX_SELECTED     = 256;                              // per (q_block, kv_head); allows budgets up to 254
 constexpr int SPARSE_SINK_PAGES       = 2;                                // pages [0, 1]
 constexpr int SPARSE_RECENT_PAGES     = 24;                               // 1536 tokens >= 1024 RelBias window
@@ -81,7 +83,7 @@ constexpr int SPARSE_TOPK_THREADS     = 256;
 //   slots   covers pages   covers tokens   select mode
 //      16       <=  4096       <=   262,144   register (key[] in VGPRs)
 //      32       <=  8192       <=   524,288   register (key[] in VGPRs)
-//   re-read     <= 32768       <= 2,097,152   no array, keys recomputed from
+//   re-read     <= 16384       <= 1,048,576   no array, keys recomputed from
 //                                             page_scores in every radix pass
 //
 // 64/128-slot register instantiations are deliberately NOT shipped: they need

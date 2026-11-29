@@ -252,8 +252,8 @@ int run_test_sparse_select_slots() {
                     max_slots);
         ++bad;
     }
-    if (SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE != 2097152) {
-        std::printf("  [FAIL] cap is %d tokens, want 2097152\n",
+    if (SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE != 1048576) {
+        std::printf("  [FAIL] cap is %d tokens, want 1048576\n",
                     SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE);
         ++bad;
     }
