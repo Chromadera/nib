@@ -1,0 +1,33 @@
+# --- provenance ------------------------------------------------------------
+# what     : aggregate of raw/engine_staged_iq3s.txt
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : sha256 e1fb9f6355b3=nib_b0(base) ac5802a73700=nib_b1 3d24a23d004a=nib_b2 072b707fd9cc=nib_b3(patched, identical to build/nib at the shipped tree)
+# cmd      : python3 docs/rx7900xt/matrix_roofline_2026-11-28/scripts/agg_bench_ab.py raw/engine_staged_iq3s.txt
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+stages: b0 -> b1 -> b2 -> b3
+ubatch  prompt  mean pp tok/s per stage            step deltas / cumulative
+ub512    pp512    3973.7 / 3995.4 / 4004.9 / 4032.2  b0->b1 +0.55%; b1->b2 +0.24%; b2->b3 +0.68%  | cumulative +1.47% | tg +0.14%
+ub512    pp1024   3853.1 / 3868.9 / 3864.3 / 3890.1  b0->b1 +0.41%; b1->b2 -0.12%; b2->b3 +0.67%  | cumulative +0.96% | tg +0.05%
+ub512    pp4096   3649.4 / 3657.1 / 3653.2 / 3674.5  b0->b1 +0.21%; b1->b2 -0.11%; b2->b3 +0.58%  | cumulative +0.69% | tg -0.06%
+ub512    pp8192   3619.4 / 3627.9 / 3631.6 / 3656.4  b0->b1 +0.23%; b1->b2 +0.10%; b2->b3 +0.68%  | cumulative +1.02% | tg +0.22%
+ub1024   pp512    3972.3 / 3988.7 / 3991.2 / 4023.1  b0->b1 +0.41%; b1->b2 +0.06%; b2->b3 +0.80%  | cumulative +1.28% | tg +0.26%
+ub1024   pp1024   4493.4 / 4504.7 / 4503.7 / 4503.5  b0->b1 +0.25%; b1->b2 -0.02%; b2->b3 -0.00%  | cumulative +0.23% | tg +0.10%
+ub1024   pp4096   4245.9 / 4244.1 / 4240.9 / 4237.5  b0->b1 -0.04%; b1->b2 -0.08%; b2->b3 -0.08%  | cumulative -0.20% | tg -0.15%
+ub1024   pp8192   4171.2 / 4170.9 / 4170.9 / 4171.1  b0->b1 -0.01%; b1->b2 -0.00%; b2->b3 +0.01%  | cumulative -0.00% | tg +0.03%
+
+ubatch  prompt  tg8 tok/s      min-max per stage
+ub512    pp512                   87.8-88.4 87.9-88.5 87.9-88.4 88.0-88.4
+ub512    pp1024                  86.6-87.3 86.7-87.1 86.7-87.2 86.7-87.2
+ub512    pp4096                  86.2-86.6 86.1-86.5 86.1-86.7 86.1-86.7
+ub512    pp8192                  85.5-86.0 85.4-86.0 85.6-86.0 85.7-86.0
+ub1024   pp512                   87.7-88.2 87.9-88.2 87.9-88.2 88.1-88.2
+ub1024   pp1024                  86.6-87.0 86.6-87.1 86.8-87.0 86.8-86.9
+ub1024   pp4096                  86.3-86.8 86.4-86.6 86.3-86.5 86.3-86.5
+ub1024   pp8192                  85.8-85.9 85.8-85.9 85.7-85.9 85.8-86.0

@@ -31,6 +31,7 @@ Real-silicon characterization of **Nib** running **Inkling 2 Mini** (`Inkling-2-
 | [`scripts/bench_concurrency_local.sh`](scripts/bench_concurrency_local.sh) | Zero-WAN-RTT localhost BetterBench `--decode --concurrency` sweep for `--slots 8 -c 65536 q4_1 + MTP` |
 | [`scripts/bench_vision_matrix.sh`](scripts/bench_vision_matrix.sh) | Vision (`--mmproj`) + MTP matrix (`1024×512` + `1920×1080` + post-image regression) reproducing Issue #5 |
 | [`hip717_clang24_2026-11-28/NOTES.md`](hip717_clang24_2026-11-28/NOTES.md) | Native-Linux ROCm core 10.2 / HIP 7.17 / clang 24 rerun: `kernels_sparse_global.o` spill regression on `v0.2.1` source, the RelBias unroll-cap fix, and kernel + engine + live-server A/B evidence (every table regenerates from `raw/` via `scripts/agg_*.py`) |
+| [`matrix_roofline_2026-11-28/NOTES.md`](matrix_roofline_2026-11-28/NOTES.md) | WMMA matrix-op / LDS roofline on `gfx1100`: fragment loads per matrix instruction as the predictor of prefill GEMM throughput, and the launch-configuration tiling change it led to (**+3.5% prefill at `--ubatch 512`**, decode unchanged, output bit-identical). Microbench, staged A/B ladder, `rocprofv3` traces and allocation audits under `raw/` |
 
 ---
 

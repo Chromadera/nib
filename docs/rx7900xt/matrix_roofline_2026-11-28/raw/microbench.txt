@@ -1,0 +1,61 @@
+# --- provenance ------------------------------------------------------------
+# what     : mb_matrix_lds.hip roofline microbench re-run on the v0.4.1 base tree (T-A flavours/chain depth, T-B LDS-only, T-C nib compute() shape with and without sched_barrier, T-C8 int8)
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : sha256 bef151bfbda7=mb (hipcc -O3 --offload-arch=gfx1100 scripts/mb_matrix_lds.hip)
+# cmd      : hipcc -O3 --offload-arch=gfx1100 -o mb scripts/mb_matrix_lds.hip && HIP_VISIBLE_DEVICES=0 ./mb 2.70
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+# T-C8 (int8) is not trustworthy on this tree: 916 TFLOP/s is above the machine's issue roof, the probe's fragment loads get folded away
+device=AMD Radeon RX 7900 XT arch=gfx1100 MPs(HIP)=42  clock assumption=2.700 GHz
+
+--- T-A: matrix only, CHAINS independent accumulators (no LDS) ---
+f16 -> f32acc  chains=1           12.164 ms    90.51 TFLOP/s   10.26 clk/WMMA/MP
+f16 -> f32acc  chains=2           22.598 ms    97.44 TFLOP/s    9.53 clk/WMMA/MP
+f16 -> f32acc  chains=4           42.903 ms   102.65 TFLOP/s    9.05 clk/WMMA/MP
+f16 -> f32acc  chains=8           79.279 ms   111.10 TFLOP/s    8.36 clk/WMMA/MP
+f16 -> f32acc  chains=4 warps=4    19.007 ms   115.85 TFLOP/s    8.02 clk/WMMA/MP
+f16 -> f32acc  chains=4 warps=8    38.268 ms   115.08 TFLOP/s    8.07 clk/WMMA/MP
+f16 -> f32acc  chains=4 warps=16    38.700 ms   113.80 TFLOP/s    8.16 clk/WMMA/MP
+f16 -> f16acc  chains=4           37.712 ms   116.78 TFLOP/s    7.95 clk/WMMA/MP
+f16 -> f16acc  chains=8           74.739 ms   117.85 TFLOP/s    7.88 clk/WMMA/MP
+u8  -> i32acc  chains=4           37.423 ms   117.68 TFLOP/s    7.89 clk/WMMA/MP
+u8  -> i32acc  chains=8           74.111 ms   118.85 TFLOP/s    7.82 clk/WMMA/MP
+
+--- T-B: LDS only (fragment-shaped ds_load_b128, no WMMA) ---
+8 frags/iter  blk/MP=1            71.480 ms     3850.7 GB/s total     91.7 GB/s/MP     0.0 B/clk/MP
+8 frags/iter  blk/MP=2            82.832 ms     6646.0 GB/s total    158.2 GB/s/MP     0.0 B/clk/MP
+8 frags/iter  blk/MP=3           115.417 ms     7154.5 GB/s total    170.3 GB/s/MP     0.0 B/clk/MP
+8 frags/iter  blk/MP=4           151.771 ms     7254.4 GB/s total    172.7 GB/s/MP     0.0 B/clk/MP
+4 frags/iter  blk/MP=2            43.337 ms     6351.4 GB/s total    151.2 GB/s/MP     0.0 B/clk/MP
+16 frags/iter blk/MP=2           159.957 ms     6883.2 GB/s total    163.9 GB/s/MP     0.0 B/clk/MP
+8 frags/iter  16w blk/MP=1        83.445 ms     6597.2 GB/s total    157.1 GB/s/MP     0.0 B/clk/MP
+
+--- T-C: nib compute() shape (LDS frags + WMMA), blk/MP=2 ---
+FM=1 FN=1 tiles=1  barrier        17.137 ms    64.25 TFLOP/s   14.46 clk/WMMA/MP
+       LDS: 2048 B/WMMA ->                                   17.137 ms    16061.5 GB/s total    382.4 GB/s/MP     0.0 B/clk/MP
+FM=1 FN=4 tiles=4  barrier        48.104 ms    91.55 TFLOP/s   10.15 clk/WMMA/MP
+       LDS: 1280 B/WMMA ->                                   48.104 ms    14304.9 GB/s total    340.6 GB/s/MP     0.0 B/clk/MP
+FM=2 FN=2 tiles=4  barrier        45.734 ms    96.30 TFLOP/s    9.65 clk/WMMA/MP
+       LDS: 1024 B/WMMA ->                                   45.734 ms    12037.2 GB/s total    286.6 GB/s/MP     0.0 B/clk/MP
+FM=2 FN=4 tiles=8  barrier        86.758 ms   101.52 TFLOP/s    9.15 clk/WMMA/MP
+       LDS: 768 B/WMMA ->                                   86.758 ms     9517.9 GB/s total    226.6 GB/s/MP     0.0 B/clk/MP
+FM=2 FN=8 tiles=16 barrier       173.073 ms   101.78 TFLOP/s    9.13 clk/WMMA/MP
+       LDS: 640 B/WMMA ->                                  173.073 ms     7951.9 GB/s total    189.3 GB/s/MP     0.0 B/clk/MP
+FM=4 FN=4 tiles=16 barrier       162.770 ms   108.23 TFLOP/s    8.58 clk/WMMA/MP
+       LDS: 512 B/WMMA ->                                  162.770 ms     6764.2 GB/s total    161.1 GB/s/MP     0.0 B/clk/MP
+FM=1 FN=4 tiles=4  no-barrier     45.805 ms    96.15 TFLOP/s    9.66 clk/WMMA/MP
+       LDS: 1280 B/WMMA ->                                   45.805 ms    15023.1 GB/s total    357.7 GB/s/MP     0.0 B/clk/MP
+FM=2 FN=4 tiles=8  no-barrier     81.124 ms   108.58 TFLOP/s    8.56 clk/WMMA/MP
+       LDS: 768 B/WMMA ->                                   81.124 ms    10178.9 GB/s total    242.4 GB/s/MP     0.0 B/clk/MP
+FM=2 FN=8 tiles=16 no-barrier    163.273 ms   107.89 TFLOP/s    8.61 clk/WMMA/MP
+       LDS: 640 B/WMMA ->                                  163.273 ms     8429.2 GB/s total    200.7 GB/s/MP     0.0 B/clk/MP
+
+--- T-C8: int8 fragments (1 b128 per fragment) -> iu8 WMMA ---
+int8 FM=2 FN=4 tiles=8            76.892 ms   916.40 TFLOP/s    1.01 clk/WMMA/MP
+   LDS int8                       76.892 ms     5369.5 GB/s total    127.8 GB/s/MP     0.0 B/clk/MP
