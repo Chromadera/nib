@@ -373,6 +373,7 @@ inline int nib_max_coresident_blocks(const void * kernel_ptr, int block_threads,
         const void * ptr;
         int          dev;
         int          threads;
+        size_t       dyn_smem;
         int          occ;
     };
     static Entry cache[128] = {};
@@ -384,7 +385,8 @@ inline int nib_max_coresident_blocks(const void * kernel_ptr, int block_threads,
     }
     int occ = -1;
     for (int i = 0; i < n_entries; ++i) {
-        if (cache[i].ptr == kernel_ptr && cache[i].dev == dev && cache[i].threads == block_threads) {
+        if (cache[i].ptr == kernel_ptr && cache[i].dev == dev &&
+            cache[i].threads == block_threads && cache[i].dyn_smem == dyn_smem) {
             occ = cache[i].occ;
             break;
         }
@@ -397,7 +399,7 @@ inline int nib_max_coresident_blocks(const void * kernel_ptr, int block_threads,
             occ = 0;
         }
         if (n_entries < 128) {
-            cache[n_entries++] = Entry{kernel_ptr, dev, block_threads, occ};
+            cache[n_entries++] = Entry{kernel_ptr, dev, block_threads, dyn_smem, occ};
         }
     }
     if (occ <= 0) {

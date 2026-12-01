@@ -403,9 +403,9 @@ constexpr int A_S_MIX_ACK   = 385;
 constexpr int A_S_DOWN_DONE = 386;
 constexpr int A_S_DOWN_ACK  = 389;
 
-constexpr int A_TOTAL_BLOCKS    = 96;
-constexpr int A_DOWN_PRODUCERS   = 16; // down tiles per branch
-constexpr int A_APPLY_TILES      = 32; // apply tiles per branch
+constexpr int A_TOTAL_BLOCKS    = 48;
+constexpr int A_DOWN_PRODUCERS   = 16; // down tiles per branch (every block participates)
+constexpr int A_APPLY_TILES      = 16; // apply tiles per branch (144 channels/tile = 6 * 24)
 
 // Exact inkling_mix_dual_2304_kernel<5,4> math. Only lanes with tid < 192 take
 // part (6 warps, 3 float4 each); the kernel's block-wide barriers are executed
@@ -621,13 +621,13 @@ static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
             pd1[k] = ld_nt_b128(wd + base + N_EMBD);
         }
     }
-    v4i wg[3], wf[3];
+    v4i wg[6], wf[6];
     if (apply_active) {
         const __half * wgp = w_gain.p[ja];
         const __half * wfp = w_forget.p[ja];
-        const int cb = tile * 72 + grp;
+        const int cb = tile * 144 + grp;
         #pragma unroll
-        for (int s = 0; s < 3; ++s) {
+        for (int s = 0; s < 6; ++s) {
             const int c = cb + s * 24;
             wg[s] = ld_nt_b128(wgp + (size_t)c * LOOP_GATE_RANK + (size_t)k8 * 8);
             wf[s] = ld_nt_b128(wfp + (size_t)c * LOOP_GATE_RANK + (size_t)k8 * 8);
@@ -743,9 +743,9 @@ static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
         float        * out_j = out_norm.p[ja];
 
         float ssq = 0.0f;
-        const int c_base = tile * 72 + grp;
+        const int c_base = tile * 144 + grp;
         #pragma unroll
-        for (int step = 0; step < 3; ++step) {
+        for (int step = 0; step < 6; ++step) {
             const int c = c_base + step * 24;
             float dg = dot_h8_f8v(wg[step], g0, g1, 0.0f);
             float df = dot_h8_f8v(wf[step], g0, g1, 0.0f);
@@ -788,7 +788,7 @@ static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
     if (s_is_last) {
         rdna3_inv_l0_l1();
         if (warp_id == 0) {
-            const float my_ssq = scratch[280 + ja * A_APPLY_TILES + lane];
+            const float my_ssq = (lane < A_APPLY_TILES) ? scratch[280 + ja * A_APPLY_TILES + lane] : 0.0f;
             const float tot_ssq = warp_reduce_sum<WARP_SIZE>(my_ssq);
             if (lane == 0) {
                 int32_t * done_ptr = reinterpret_cast<int32_t *>(scratch + 264 + ja);
@@ -2138,7 +2138,7 @@ void launch_mix_dual_ctrl_qkv3_norm_decode(
 
     if (n_tokens != 1 || n_states0 > 5 || n_states1 > 5 || n_q0 > 4 || n_q1 > 4 ||
         scratch == nullptr ||
-        !nib_grid_coresident((const void *)mix_dual_ctrl_qkv3_norm_decode_kernel<false>, 288, 96, 4)) {
+        !nib_grid_coresident((const void *)mix_dual_ctrl_qkv3_norm_decode_kernel<false>, 288, A_TOTAL_BLOCKS, 3)) {
         launch_inkling_mix_dual(query0, n_q0, states0, n_states0, out0,
                                 query1, n_q1, states1, n_states1, out1, n_tokens, stream);
         launch_inkling_ctrl_qkv_norm(cur, msg_base, w_down, w_gain, w_forget, w_norm,
@@ -2163,7 +2163,7 @@ void launch_mix_dual_ctrl_qkv3_norm_decode(
         on3.p[i] = out_norm[i];
     }
 
-    mix_dual_ctrl_qkv3_norm_decode_kernel<false><<<96, 288, 0, stream>>>(
+    mix_dual_ctrl_qkv3_norm_decode_kernel<false><<<A_TOTAL_BLOCKS, 288, 0, stream>>>(
         query0, n_q0, s0, n_states0, out0,
         query1, n_q1, s1, n_states1, out1,
         cur3, msg_base, wd3, wg3, wf3, wn3, tmp_gate, on3, eps, scratch, N_EMBD, N_EMBD);
@@ -2189,7 +2189,7 @@ void launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
         return;
     }
     const int max_rows = (n_states0 <= 5 && n_states1 <= 5 && n_q0 <= 4 && n_q1 <= 4 && scratch != nullptr)
-        ? (nib_max_coresident_blocks((const void *)mix_dual_ctrl_qkv3_norm_decode_kernel<true>, 288, 4) / 96)
+        ? (nib_max_coresident_blocks((const void *)mix_dual_ctrl_qkv3_norm_decode_kernel<true>, 288, 3) / A_TOTAL_BLOCKS)
         : 0;
     if (max_rows < 2) {
         for (int r = 0; r < nrows; ++r) {
@@ -2248,7 +2248,7 @@ void launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
         cur3.p[2] = out1_r + (size_t)(n_q1 >= 3 ? 2 : 0) * N_EMBD;
         DecMutPtr3 on3;
         for (int j = 0; j < 3; ++j) on3.p[j] = on_r[j];
-        mix_dual_ctrl_qkv3_norm_decode_kernel<true><<<dim3(96, chunk), 288, 0, stream>>>(
+        mix_dual_ctrl_qkv3_norm_decode_kernel<true><<<dim3(A_TOTAL_BLOCKS, chunk), 288, 0, stream>>>(
             query0, n_q0, s0, n_states0, out0_r,
             query1, n_q1, s1, n_states1, out1_r,
             cur3, out0_r, wd3, wg3, wf3, wn3, tg_r, on3, eps, scratch,
@@ -2341,7 +2341,7 @@ void launch_mix_ctrl_ffn_norm_router_topk_decode_v2_mrows(
         return;
     }
     const int max_rows = (n_states <= 5 && router_scratch != nullptr)
-        ? (nib_max_coresident_blocks((const void *)mix_ctrl_ffn_norm_router_topk_fused_v2_kernel<5, true>, 288, 4) / 32)
+        ? (nib_max_coresident_blocks((const void *)mix_ctrl_ffn_norm_router_topk_fused_v2_kernel<5, true>, 288, 3) / 32)
         : 0;
     if (max_rows < 2) {
         for (int r = 0; r < nrows; ++r) {
