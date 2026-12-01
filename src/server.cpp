@@ -1497,6 +1497,37 @@ struct StreamJob {
     double final_mtp_verify_ms = 0.0;
 };
 
+
+// Reconstruct the new (non-cached) part of a prompt: the prompt tail after `hit`
+// cached prefix tokens. The cached prefix is identical to a prior request's
+// prompt head, so it is not stored in the activity history (keeps the DB compact).
+// Text-only jobs read job->prompt_toks; multimodal jobs walk job->segs, rendering
+// image segments as "[image]" placeholders.
+static std::string new_prompt_text(const StreamJob & job, int hit, const BpeTokenizer & bpe, bool has_images) {
+    if (hit <= 0) return std::string();
+    if (!has_images) {
+        if ((int)job.prompt_toks.size() <= hit) return std::string();
+        return bpe.decode(std::vector<int32_t>(job.prompt_toks.begin() + hit, job.prompt_toks.end()),
+                          /*skip_special=*/true);
+    }
+    int64_t skip = hit;
+    std::string out;
+    for (const auto & sg : job.segs) {
+        if (sg.is_image) {
+            if (sg.n_tokens > 0 && skip >= sg.n_tokens) { skip -= sg.n_tokens; continue; }
+            out += "[image]";
+            skip = 0;
+            continue;
+        }
+        const int ntok = (int)sg.toks.size();
+        if (skip >= ntok) { skip -= ntok; continue; }
+        std::vector<int32_t> rem(sg.toks.begin() + skip, sg.toks.end());
+        out += bpe.decode(rem, /*skip_special=*/true);
+        skip = 0;
+    }
+    return out;
+}
+
 class InklingServer {
 public:
     InklingServer(InklingEngine & eng, const BpeTokenizer & bpe,
@@ -4489,6 +4520,15 @@ private:
                       gr.tool_calls.empty() ? "" : ", tools");
         std::printf("[serve] %s\n", log_buf);
         std::fflush(stdout);
+        // Compact the stored prompt: only the new (non-cached) part is stored,
+        // not the whole prompt — the cached prefix is identical to a prior
+        // request's prompt head, so storing it would just duplicate content.
+        if (gr.cache_hit_tokens > 0) {
+            const int hit = std::max(0, std::min(gr.cache_hit_tokens, gr.prompt_tokens));
+            const std::string new_text = new_prompt_text(*job, hit, bpe_, has_images);
+            gr.prompt = "[cached prefix: " + std::to_string(hit) + " tokens omitted]";
+            if (!new_text.empty()) gr.prompt += "\n\n" + new_text;
+        }
         record_activity(gr, stream, has_images);
         add_log("REQ", log_buf);
 
