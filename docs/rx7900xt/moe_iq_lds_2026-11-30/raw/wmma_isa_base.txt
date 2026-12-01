@@ -1,0 +1,7 @@
+# WMMA opcode histogram in the shipped fatbin, base tree
+# engine sha256: 072b707fd9cc
+# command: scripts/wmma_isa_count.sh build/nib
+
+device translation units in the fatbin: 21
+matrix opcodes:    2519 v_wmma_f32_16x16x16_f16 
+targets:      21 gfx1100 

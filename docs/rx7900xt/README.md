@@ -32,6 +32,7 @@ Real-silicon characterization of **Nib** running **Inkling 2 Mini** (`Inkling-2-
 | [`scripts/bench_vision_matrix.sh`](scripts/bench_vision_matrix.sh) | Vision (`--mmproj`) + MTP matrix (`1024×512` + `1920×1080` + post-image regression) reproducing Issue #5 |
 | [`hip717_clang24_2026-11-28/NOTES.md`](hip717_clang24_2026-11-28/NOTES.md) | Native-Linux ROCm core 10.2 / HIP 7.17 / clang 24 rerun: `kernels_sparse_global.o` spill regression on `v0.2.1` source, the RelBias unroll-cap fix, and kernel + engine + live-server A/B evidence (every table regenerates from `raw/` via `scripts/agg_*.py`) |
 | [`matrix_roofline_2026-11-28/NOTES.md`](matrix_roofline_2026-11-28/NOTES.md) | WMMA matrix-op / LDS roofline on `gfx1100`: fragment loads per matrix instruction as the predictor of prefill GEMM throughput, and the launch-configuration tiling change it led to (**+3.5% prefill at `--ubatch 512`**, decode unchanged, output bit-identical). Microbench, staged A/B ladder, `rocprofv3` traces and allocation audits under `raw/` |
+| [`moe_iq_lds_2026-11-30/NOTES.md`](moe_iq_lds_2026-11-30/NOTES.md) | Same lever on the IQ/GSQ-RCO MoE path (`src/kernels_moe_iq.hip`, 47% of IQ prefill): 4x2 -> 2x4 warp grid on the `TM=64` and `TM=128` grouped-GEMM tiers (**+3.0..+4.1% prefill at `--ubatch 512`**, +0.8..+1.0% at `--ubatch 1024`, IQ MoE kernel time -4.9% / -4.5%, NVFP4 checkpoint a measured no-op) |
 
 ---
 

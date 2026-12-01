@@ -1,0 +1,17 @@
+# engine selftest, final tree, Inkling-2-Mini-GSQ-RCO-IQ3_S
+# engine sha256: 613c74a20cf6
+# command: ./build/nib selftest -m Inkling-2-Mini-GSQ-RCO-IQ3_S -c 262848 --kv-type q4_1 --sparse-pages 224
+
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.102 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=4096 slots=1 slot_ctx=4096 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=10.93 GiB (weights=10.49 GiB, kv+scratch=0.43 GiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=96 next_dec=96 | max_diff=0.81369 | cos_sim=0.9995041
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=110.4 (dof=106, gate 193.4), |Z/Z_ref-1|=4.64e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2385 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=115.7 (dof=121, gate 214.3), |Z/Z_ref-1|=4.64e-08, |p(excl)-ref|=1.11e-08, p(argmax)=0.2385 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS

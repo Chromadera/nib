@@ -1,0 +1,13 @@
+# correctness gates on the final tree (build, spill audit, kernel suites)
+# engine sha256: 613c74a20cf6
+# command: SCRATCH=<work> DEPLOY=<deploy root> scripts/final_checks.sh
+
+warning lines: 0
+spill exit=0
+==> AUDIT PASS: 0 SGPR spills, 0 VGPR spills, 0 private segment, 0 stubs (gfx1100)
+kernel_test exit=0
+ALL 9 RDNA KERNEL SUITES PASSED (gfx1100 / RDNA3)
+selftest Inkling-2-Mini-NVFP4-23 exit=0
+selftest Inkling-2-Mini-GSQ-RCO-IQ3_S exit=0
+Inkling-2-Mini-NVFP4-23: verdict/checksum lines identical to <home>/Projects/nib/docs/rx7900xt/matrix_roofline_2026-11-28/raw/selftest_nvfp4_b3.txt
+Inkling-2-Mini-GSQ-RCO-IQ3_S: verdict/checksum lines identical to <home>/Projects/nib/docs/rx7900xt/matrix_roofline_2026-11-28/raw/selftest_iq3s_b3.txt

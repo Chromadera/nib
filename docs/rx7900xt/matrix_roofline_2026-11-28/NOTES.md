@@ -351,9 +351,14 @@ again nothing.
   So b0 -> b1 is +0.01..+0.18% on the deep-prompt ub1024 rows and the ladder collapses to the
   barrier removal (+0.85..+1.01%), giving +0.82..+1.21% cumulative. The one ub1024 row that beats
   ub512 (pp512, +4.17%) is a 512-token prompt: one chunk of M=512, so both rebalanced tiers are
-  live. Quote **+3.5% at `--ubatch 512`**, with that caveat. If the ub1024 deep-prompt dense row
-  ever needs to be exactly neutral, the knob is to gate the new tier at `M <= 512`; that variant
-  was not measured.
+  live. Quote **+3.5% at `--ubatch 512`**, with that caveat. The knob for the ub1024 deep-prompt
+  dense row is to gate the new tier at `M <= 512`; that variant was measured afterwards
+  ([`moe_iq_lds_2026-11-30/NOTES.md` §7](../moe_iq_lds_2026-11-30/NOTES.md), 3 passes, the b0 -> b1
+  step of `raw/engine_staged_variants_agg.txt`): it costs **-0.28% at pp4096 and -0.23% at pp8192**,
+  and -0.32%/-0.31% in an earlier independent ladder staging the same variant (same sign,
+  noise-level magnitude), i.e. the wide tile is the faster choice at M=1024 even though its kernel
+  time is 1.4% higher. The cap is not applied, and the +1.4% row is not headroom - kernel time moved,
+  throughput did not fall.
 * **On the IQ checkpoint: +0.7..+1.5% at ubatch 512 and ~0 at ubatch 1024** (pp8192: -0.00%,
   exactly zero), which is what the code implies: the only kernels the change touches there are
   dense Q8 and QKV3, 14.7% of IQ prefill GPU time, while the IQ MoE pair - 47.0% of the runtime -
@@ -453,9 +458,10 @@ Register/LDS allocation on the file the change touches, per target (`scripts/sku
 1. **The IQ MoE GEMM path, which this change does not touch.** On the IQ3_S checkpoint
    `iq_moe_gate_up` + `iq_moe_down` are **47.0%** of ub512 prefill GPU time over 1,632 dispatches,
    and `tier_audit.py` shows them running `<Q, TM=64, WM=4, WN=2, …>` - the exact (1,4) shape this
-   change fixed on the NVFP4 side - at 24,576 B LDS, 128-144 VGPR, 2 blocks/CU.
-   `kernels_moe_iq.hip` carries **4 `sched_barrier(0)` sites** (`:1199,1207,1248,1270`) in the same
-   fragment k-loop pattern, and `dsr_audit` puts their fragment density at **3.06 / 3.34** LDS reads
+   change fixed on the NVFP4 side - at 24,576 B LDS, 128-144 VGPR, 1-2 blocks/CU.
+   `kernels_moe_iq.hip` carries **4 `sched_barrier(0)` sites** (`:1199,1207` inside the fragment
+   k-loop, `:1249,1271` guarding the `storeA`/`store_xor` publish before `__syncthreads`), and
+   `dsr_audit` puts their fragment density at **3.06 / 3.34** LDS reads
    per WMMA - *worse* than the NVFP4 MoE tiers were (2.94 / 3.08) - across 33 WMMA instantiations
    spanning 1.88-3.34 (`raw/dsr_audit_base.txt`). Its tier table
    (`src/kernels_moe_iq.hip:1591-1599`) is `IqMoeCfg<128,4,2,64,4,2,128>`,
@@ -466,6 +472,15 @@ Register/LDS allocation on the file the change touches, per target (`scripts/sku
    edits to `IqMoeCfg<64,4,2,…>` is the highest-value follow-up: section 2 prices that
    fragment-density band at 5-15%, section 6.3 measured the same levers at -6.2% on 30.8% of NVFP4
    prefill, and the IQ3_S ladder in section 6.2 is already the harness for it.
+   **Follow-up result** ([`moe_iq_lds_2026-11-30/NOTES.md`](../moe_iq_lds_2026-11-30/NOTES.md)):
+   the warp-grid half of the lever landed and is bigger than it was on the NVFP4 side - **IQ3_S
+   prefill +3.0..+4.1% at ubatch 512, +0.8..+1.0% at ubatch 1024** (`TM = 64` and `TM = 128` tiers
+   rebalanced to 2x4, IQ MoE kernel time -4.9% / -4.5%). The `TM = 128` half is the weaker of the two
+   and its static signature did not move, so it was re-measured in a second ladder that stages that
+   line alone (+0.82..+1.03%, §5.6 there) and is kept on measurement. The barrier half did not:
+   removing the two fragment-loop fences measured **+0.16% mean over the 8 cells** of a 3-pass ladder
+   (range -0.11..+0.61%) while pushing the `TM = 32` tail tiers from 75 to 149 VGPR, so the fences
+   stay.
 2. **Small-kernel tail = 20.3% of NVFP4 ub512 prefill, 22.1% on IQ.** NVFP4:
    `repack_nvfp4_to_soa` 2.1% (one-time, 46 dispatches - do not read it off a short pp1024 profile),
    `moe_nvfp4_ship_fused192` 2.0%, `r_prep_reltable` 1.9%, `moe_combine_sconv` 1.7%, `mix_2304` +

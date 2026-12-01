@@ -1,0 +1,18 @@
+# engine selftest, final tree, Inkling-2-Mini-NVFP4-23
+# engine sha256: 613c74a20cf6
+# command: ./build/nib selftest -m Inkling-2-Mini-NVFP4-23 -c 262848 --kv-type q4_1 --sparse-pages 224
+
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[verify] Q8_0  token_embd             max abs err = 0.000000
+[verify] NVFP4 blk.0.ffn_gate_up_exps  max abs err = 0.000000
+[gguf] loaded <deploy>/models/Inkling-2-Mini-NVFP4-23.gguf in 2.862 s
+[gguf] total VRAM: 16014019232 bytes (15272.2 MiB)
+[InklingEngine] Ready! max_ctx=4096 slots=1 slot_ctx=4096 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=15.35 GiB (weights=14.91 GiB, kv+scratch=0.43 GiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 285 kernel nodes!
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=111 next_dec=111 | max_diff=0.51299 | cos_sim=0.9995887
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=72.5 (dof=69, gate 139.5), |Z/Z_ref-1|=8.10e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2574 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=78.1 (dof=71, gate 142.5), |Z/Z_ref-1|=8.10e-08, |p(excl)-ref|=2.09e-08, p(argmax)=0.2574 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS
