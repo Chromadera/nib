@@ -34,6 +34,7 @@
 #include <numeric>
 #include <random>
 #include <sstream>
+#include <sqlite3.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1351,6 +1352,7 @@ struct ParsedToolCall {
 };
 
 struct GenResult {
+    std::string prompt;
     std::string content;
     std::string reasoning;
     std::vector<ParsedToolCall> tool_calls;
@@ -1382,6 +1384,8 @@ struct ActivityRecord {
     uint64_t id = 0;
     long timestamp = 0;
     std::string model;
+    std::string prompt;
+    std::string content;
     std::string finish_reason;
     bool stream = false;
     bool mtp_used = false;
@@ -1523,10 +1527,12 @@ public:
                       cfg_.kv_type_name.c_str(), cfg_.sparse_pages, drafter_ ? "ON" : "OFF",
                       drafter_ ? drafter_->ctx() : 0, vision_ ? "ON" : "OFF", total_vram_gib());
         add_log("INFO", buf);
+        open_activity_db();
     }
 
     ~InklingServer() {
         stop_scheduler();
+        close_activity_db();
     }
 
     void warmup() {
@@ -1781,12 +1787,15 @@ public:
             std::ostringstream oss;
             oss << "{\"items\":[";
             std::lock_guard<std::mutex> tlk(telemetry_mu_);
-            for (size_t i = 0; i < activity_.size(); ++i) {
-                const auto & a = activity_[i];
+            std::vector<ActivityRecord> activity = load_recent_activity_locked(100);
+            for (size_t i = 0; i < activity.size(); ++i) {
+                const auto & a = activity[i];
                 if (i > 0) oss << ",";
                 oss << "{\"id\":" << a.id
                     << ",\"timestamp\":" << a.timestamp
                     << ",\"model\":" << json_str(a.model)
+                    << ",\"prompt\":" << json_str(a.prompt)
+                    << ",\"content\":" << json_str(a.content)
                     << ",\"slot\":" << a.slot
                     << ",\"slot_span\":" << a.slot_span
                     << ",\"stream\":" << (a.stream ? "true" : "false")
@@ -1834,7 +1843,7 @@ public:
         }
         if (req.method == "POST" && req.path == "/api/clear-activity") {
             std::lock_guard<std::mutex> tlk(telemetry_mu_);
-            activity_.clear();
+            clear_activity_locked();
             send_http_response(fd, 200, "OK", "application/json", "{\"ok\":true}");
             ::close(fd);
             return;
@@ -2061,6 +2070,160 @@ private:
         while (logs_.size() > 500) logs_.pop_front();
     }
 
+    void open_activity_db() {
+        const char * db_path = "activity.db";
+        if (sqlite3_open(db_path, &activity_db_) != SQLITE_OK) {
+            std::fprintf(stderr, "[serve] warning: could not open activity database '%s': %s\n",
+                         db_path, activity_db_ ? sqlite3_errmsg(activity_db_) : "unknown error");
+            if (activity_db_) {
+                sqlite3_close(activity_db_);
+                activity_db_ = nullptr;
+            }
+            return;
+        }
+        char * err = nullptr;
+        const char * ddl =
+            "CREATE TABLE IF NOT EXISTS activity ("
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "  timestamp INTEGER NOT NULL,"
+            "  model TEXT NOT NULL,"
+            "  prompt TEXT NOT NULL,"
+            "  content TEXT NOT NULL,"
+            "  finish_reason TEXT NOT NULL,"
+            "  stream INTEGER NOT NULL,"
+            "  mtp_used INTEGER NOT NULL,"
+            "  has_image INTEGER NOT NULL,"
+            "  slot INTEGER NOT NULL,"
+            "  slot_span INTEGER NOT NULL,"
+            "  prompt_tokens INTEGER NOT NULL,"
+            "  cached_tokens INTEGER NOT NULL,"
+            "  completion_tokens INTEGER NOT NULL,"
+            "  prompt_ms REAL NOT NULL,"
+            "  decode_ms REAL NOT NULL,"
+            "  prompt_tps REAL NOT NULL,"
+            "  decode_tps REAL NOT NULL,"
+            "  mtp_tok_per_round REAL NOT NULL,"
+            "  mtp_draft_ms REAL NOT NULL,"
+            "  mtp_verify_ms REAL NOT NULL"
+            ")";
+        if (sqlite3_exec(activity_db_, ddl, nullptr, nullptr, &err) != SQLITE_OK) {
+            std::fprintf(stderr, "[serve] warning: activity db schema init failed: %s\n",
+                         err ? err : "unknown error");
+            sqlite3_free(err);
+            sqlite3_close(activity_db_);
+            activity_db_ = nullptr;
+            return;
+        }
+        std::fprintf(stderr, "[serve] activity history stored in '%s'\n", db_path);
+    }
+
+    void close_activity_db() {
+        if (activity_db_) {
+            sqlite3_close(activity_db_);
+            activity_db_ = nullptr;
+        }
+    }
+
+    bool save_activity_locked(ActivityRecord & rec) {
+        if (!activity_db_) return false;
+        const char * sql =
+            "INSERT INTO activity (timestamp, model, prompt, content, finish_reason, stream, mtp_used, has_image, slot, slot_span, prompt_tokens, cached_tokens, completion_tokens, prompt_ms, decode_ms, prompt_tps, decode_tps, mtp_tok_per_round, mtp_draft_ms, mtp_verify_ms)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+        sqlite3_stmt * stmt = nullptr;
+        if (sqlite3_prepare_v2(activity_db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            std::fprintf(stderr, "[serve] activity insert prepare failed: %s\n", sqlite3_errmsg(activity_db_));
+            return false;
+        }
+        auto bind_text = [&](int idx, const std::string & s) {
+            sqlite3_bind_text(stmt, idx, s.c_str(), (int)s.size(), SQLITE_TRANSIENT);
+        };
+        sqlite3_bind_int64(stmt, 1, (int64_t)rec.timestamp);
+        bind_text(2, rec.model);
+        bind_text(3, rec.prompt);
+        bind_text(4, rec.content);
+        bind_text(5, rec.finish_reason);
+        sqlite3_bind_int(stmt, 6, rec.stream ? 1 : 0);
+        sqlite3_bind_int(stmt, 7, rec.mtp_used ? 1 : 0);
+        sqlite3_bind_int(stmt, 8, rec.has_image ? 1 : 0);
+        sqlite3_bind_int(stmt, 9, rec.slot);
+        sqlite3_bind_int(stmt, 10, rec.slot_span);
+        sqlite3_bind_int(stmt, 11, rec.prompt_tokens);
+        sqlite3_bind_int(stmt, 12, rec.cached_tokens);
+        sqlite3_bind_int(stmt, 13, rec.completion_tokens);
+        sqlite3_bind_double(stmt, 14, rec.prompt_ms);
+        sqlite3_bind_double(stmt, 15, rec.decode_ms);
+        sqlite3_bind_double(stmt, 16, rec.prompt_tps);
+        sqlite3_bind_double(stmt, 17, rec.decode_tps);
+        sqlite3_bind_double(stmt, 18, rec.mtp_tok_per_round);
+        sqlite3_bind_double(stmt, 19, rec.mtp_draft_ms);
+        sqlite3_bind_double(stmt, 20, rec.mtp_verify_ms);
+        if (sqlite3_step(stmt) != SQLITE_DONE) {
+            std::fprintf(stderr, "[serve] activity insert failed: %s\n", sqlite3_errmsg(activity_db_));
+            sqlite3_finalize(stmt);
+            return false;
+        }
+        rec.id = (uint64_t)sqlite3_last_insert_rowid(activity_db_);
+        sqlite3_finalize(stmt);
+        return true;
+    }
+
+    std::vector<ActivityRecord> load_recent_activity_locked(int limit) {
+        std::vector<ActivityRecord> out;
+        if (!activity_db_) return out;
+        const char * sql =
+            "SELECT id, timestamp, model, prompt, content, finish_reason, stream, mtp_used, has_image, slot, slot_span, prompt_tokens, cached_tokens, completion_tokens, prompt_ms, decode_ms, prompt_tps, decode_tps, mtp_tok_per_round, mtp_draft_ms, mtp_verify_ms"
+            " FROM activity ORDER BY id DESC LIMIT ?";
+        sqlite3_stmt * stmt = nullptr;
+        if (sqlite3_prepare_v2(activity_db_, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+            std::fprintf(stderr, "[serve] activity query failed: %s\n", sqlite3_errmsg(activity_db_));
+            return out;
+        }
+        sqlite3_bind_int(stmt, 1, limit);
+        auto text_col = [&](int i) -> std::string {
+            const char * s = (const char *)sqlite3_column_text(stmt, i);
+            if (!s) return std::string();
+            int n = sqlite3_column_bytes(stmt, i);
+            return std::string(s, (size_t)n);
+        };
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            ActivityRecord rec;
+            rec.id = (uint64_t)sqlite3_column_int64(stmt, 0);
+            rec.timestamp = (long)sqlite3_column_int64(stmt, 1);
+            rec.model = text_col(2);
+            rec.prompt = text_col(3);
+            rec.content = text_col(4);
+            rec.finish_reason = text_col(5);
+            rec.stream = sqlite3_column_int(stmt, 6) != 0;
+            rec.mtp_used = sqlite3_column_int(stmt, 7) != 0;
+            rec.has_image = sqlite3_column_int(stmt, 8) != 0;
+            rec.slot = sqlite3_column_int(stmt, 9);
+            rec.slot_span = sqlite3_column_int(stmt, 10);
+            rec.prompt_tokens = sqlite3_column_int(stmt, 11);
+            rec.cached_tokens = sqlite3_column_int(stmt, 12);
+            rec.completion_tokens = sqlite3_column_int(stmt, 13);
+            rec.prompt_ms = sqlite3_column_double(stmt, 14);
+            rec.decode_ms = sqlite3_column_double(stmt, 15);
+            rec.prompt_tps = sqlite3_column_double(stmt, 16);
+            rec.decode_tps = sqlite3_column_double(stmt, 17);
+            rec.mtp_tok_per_round = sqlite3_column_double(stmt, 18);
+            rec.mtp_draft_ms = sqlite3_column_double(stmt, 19);
+            rec.mtp_verify_ms = sqlite3_column_double(stmt, 20);
+            out.push_back(std::move(rec));
+        }
+        sqlite3_finalize(stmt);
+        std::reverse(out.begin(), out.end());
+        return out;
+    }
+
+    void clear_activity_locked() {
+        if (!activity_db_) return;
+        char * err = nullptr;
+        if (sqlite3_exec(activity_db_, "DELETE FROM activity", nullptr, nullptr, &err) != SQLITE_OK) {
+            std::fprintf(stderr, "[serve] activity clear failed: %s\n", err ? err : "unknown error");
+            sqlite3_free(err);
+        }
+    }
+
     void record_activity(const GenResult & gr, bool stream, bool has_image) {
         ActivityRecord rec;
         rec.timestamp = (long)std::time(nullptr);
@@ -2083,12 +2246,13 @@ private:
         rec.mtp_tok_per_round = gr.mtp_tok_per_round;
         rec.mtp_draft_ms = gr.mtp_draft_ms;
         rec.mtp_verify_ms = gr.mtp_verify_ms;
+        rec.prompt = gr.prompt;
+        rec.content = gr.content;
         std::lock_guard<std::mutex> tlk(telemetry_mu_);
-        rec.id = ++total_requests_;
+        total_requests_++;
         total_prompt_tokens_ += (uint64_t)std::max(0, gr.prompt_tokens);
         total_completion_tokens_ += (uint64_t)std::max(0, gr.completion_tokens);
-        activity_.push_back(std::move(rec));
-        while (activity_.size() > 200) activity_.pop_front();
+        (void)save_activity_locked(rec);
     }
 
     double total_vram_gib() const {
@@ -3768,6 +3932,54 @@ private:
         }
         const bool allow_mtp = j.get_bool("mtp", true);
 
+        // Capture the original prompt for history recording
+        std::string original_prompt;
+        if (is_chat) {
+            if (const JsonVal * msgs = j.get("messages"); msgs && msgs->is_arr()) {
+                for (const auto & m : msgs->arr) {
+                    if (!m.is_obj()) continue;
+                    const JsonVal * c = m.get("content");
+                    std::string txt;
+                    if (c) {
+                        if (c->is_str()) {
+                            txt = c->str;
+                        } else if (c->is_arr()) {
+                            for (const auto & part : c->arr) {
+                                if (part.is_str()) {
+                                    txt += part.str;
+                                } else if (part.is_obj()) {
+                                    const std::string pt = part.get_str("type", "");
+                                    if (pt == "text" || pt == "input_text") {
+                                        txt += part.get_str("text", "");
+                                    } else if (pt == "image_url" || pt == "input_image" || pt == "image") {
+                                        txt += "[image]";
+                                    } else {
+                                        txt += part.get_str("text", "");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (txt.empty()) continue;
+                    if (!original_prompt.empty()) original_prompt += "\n\n";
+                    original_prompt += txt;
+                }
+            }
+        } else {
+            if (const JsonVal * p = j.get("prompt"); p) {
+                if (p->is_str()) {
+                    original_prompt = p->str;
+                } else if (p->is_arr()) {
+                    for (const auto & el : p->arr) {
+                        if (el.is_str()) {
+                            if (!original_prompt.empty()) original_prompt += "\n";
+                            original_prompt += el.str;
+                        }
+                    }
+                }
+            }
+        }
+
         std::vector<std::string> stop_seqs;
         if (const JsonVal * st = j.get("stop")) {
             if (st->is_str() && !st->str.empty()) stop_seqs.push_back(st->str);
@@ -3903,6 +4115,7 @@ private:
         }
 
         GenResult gr;
+        gr.prompt += original_prompt;
         enum ChatPart { PART_IDLE, PART_HEADER, PART_THINKING, PART_CONTENT, PART_TOOL_JSON, PART_TOOL_TEXT };
         ChatPart part = (!is_chat || primed_text) ? PART_CONTENT : PART_IDLE;
         Utf8StreamBuf u8_think, u8_content, u8_tool;
@@ -4405,7 +4618,7 @@ private:
     std::chrono::steady_clock::time_point start_time_;
     std::atomic<bool> busy_{false};
     std::mutex telemetry_mu_;
-    std::deque<ActivityRecord> activity_;
+    sqlite3 * activity_db_ = nullptr;
     std::deque<LogEntry> logs_;
     uint64_t total_requests_ = 0;
     uint64_t total_prompt_tokens_ = 0;

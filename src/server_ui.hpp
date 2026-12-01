@@ -582,6 +582,47 @@ table.swap-table td {
 }
 table.swap-table tbody tr:last-child td { border-bottom: none; }
 table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted) 45%, transparent); }
+
+/* Expandable history row (prompt/content side-by-side) */
+table.swap-table tbody tr[data-id] { cursor: pointer; }
+table.swap-table tbody tr.row-selected td { background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.activity-detail-row td { padding: 0 !important; white-space: normal !important; }
+table.swap-table tbody tr.activity-detail-row:last-child td { border-bottom: none; }
+.activity-detail { display: grid; grid-template-columns: 1fr 1fr; }
+.activity-detail-col { min-width: 0; padding: 14px 18px 16px; }
+.activity-detail-col + .activity-detail-col { border-left: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.activity-detail-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.activity-detail-label .act-detail-meta { font-family: var(--font-mono); text-transform: none; letter-spacing: 0; font-weight: 450; }
+.activity-detail-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 340px;
+  overflow: auto;
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+@media (max-width: 900px) {
+  .activity-detail { grid-template-columns: 1fr; }
+  .activity-detail-col + .activity-detail-col { border-left: none; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+}
 .table-empty {
   text-align: center;
   padding: 30px 16px !important;
@@ -1698,7 +1739,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
 
         <div class="card">
           <div class="section-card-head">
-            <div class="section-kicker">REQUEST HISTORY</div>
+            <div class="section-kicker">REQUEST HISTORY <span style="font-size:12px;color:var(--muted-foreground);font-weight:450;text-transform:none;letter-spacing:0;">— click a row to expand prompt &amp; content</span></div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span style="font-size:12.5px;color:var(--muted-foreground);">Rows</span>
               <select class="select select-sm" id="actRowsSelect">
@@ -2174,6 +2215,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
     collapsed: localStorage.getItem("inkling_sidebar_collapsed") === "1",
     health: null,
     activity: [],
+    selectedActivityId: null,
     logs: [],
     outputs: [],
     outputsDir: "outputs/",
@@ -3225,6 +3267,9 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
 
   function renderActivityAndPerf() {
     const items = state.activity || [];
+    if (state.selectedActivityId !== null && !items.some((r) => r.id === state.selectedActivityId)) {
+      state.selectedActivityId = null;
+    }
     const totalCached = items.reduce((a, x) => a + (x.cached_tokens || 0), 0);
     const totalPrompt = items.reduce((a, x) => a + (x.prompt_tokens || 0), 0);
     const totalGen = items.reduce((a, x) => a + (x.completion_tokens || 0), 0);
@@ -3246,8 +3291,10 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
     const limit = Number($("actRowsSelect").value) || 25;
     const rows = items.slice(-limit).reverse();
     $("activityTableBody").innerHTML = rows.length
-      ? rows.map((r) => `
-        <tr>
+      ? rows.flatMap((r) => {
+          const selected = r.id === state.selectedActivityId;
+          const lines = [`
+        <tr data-id="${r.id}" class="${selected ? "row-selected" : ""}" title="Click to expand prompt & content">
           <td class="mono">#${r.id}</td>
           <td class="mono">${fmtTime(r.timestamp)}</td>
           <td class="mono">${escHtml(r.model)}</td>
@@ -3259,7 +3306,26 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
           <td><strong>${r.decode_tps ? r.decode_tps.toFixed(1) + " t/s" : "-"}</strong></td>
           <td>${r.mtp && r.mtp_tok_per_round ? `<span class="badge badge-primary">${r.mtp_tok_per_round.toFixed(2)}x</span>` : "-"}</td>
           <td>${((r.prompt_ms + r.decode_ms) / 1000).toFixed(2)}s</td>
-        </tr>`).join("")
+        </tr>`];
+          if (selected) {
+            lines.push(`
+        <tr class="activity-detail-row">
+          <td colspan="11">
+            <div class="activity-detail">
+              <div class="activity-detail-col">
+                <div class="activity-detail-label">Prompt <span class="act-detail-meta">${fmtNum(r.prompt_tokens)} tokens · ${fmtNum(r.cached_tokens)} cached · ${(r.prompt_ms || 0).toFixed(1)} ms</span></div>
+                <pre class="activity-detail-text">${r.prompt ? escHtml(r.prompt) : "(empty prompt)"}</pre>
+              </div>
+              <div class="activity-detail-col">
+                <div class="activity-detail-label">Content <span class="act-detail-meta">${fmtNum(r.completion_tokens)} tokens · ${(r.decode_ms || 0).toFixed(1)} ms · ${escHtml(r.finish_reason || "stop")}</span></div>
+                <pre class="activity-detail-text">${r.content ? escHtml(r.content) : "(empty content)"}</pre>
+              </div>
+            </div>
+          </td>
+        </tr>`);
+          }
+          return lines;
+        }).join("")
       : `<tr><td colspan="11" class="table-empty">No activity recorded</td></tr>`;
 
     // Performance averages & charts
@@ -3318,9 +3384,17 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
   $("clearActivityBtn").addEventListener("click", async () => {
     await fetch("/api/clear-activity", { method: "POST" });
     state.activity = [];
+    state.selectedActivityId = null;
     renderActivityAndPerf();
   });
   $("actRowsSelect").addEventListener("change", renderActivityAndPerf);
+  $("activityTableBody").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-id]");
+    if (!tr) return;
+    const id = Number(tr.dataset.id);
+    state.selectedActivityId = (state.selectedActivityId === id) ? null : id;
+    renderActivityAndPerf();
+  });
 
   document.querySelectorAll("#perfRefreshGroup .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

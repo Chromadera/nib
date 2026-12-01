@@ -4,6 +4,13 @@ project(nib VERSION 0.4.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(SQLite3 REQUIRED)
+if(TARGET SQLite3::SQLite3)
+    set(NIB_SQLITE_LIB SQLite3::SQLite3)
+else()
+    set(NIB_SQLITE_LIB SQLite::SQLite3)
+endif()
+
 set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation path")
 set(HIP_COMPILER "${ROCM_PATH}/bin/hipcc" CACHE FILEPATH "HIP compiler")
 set(GPU_TARGET "gfx1100" CACHE STRING "AMD RDNA3/RDNA4 GPU target(s), semicolon-separated (gfx1100-gfx1103, gfx1200, gfx1201)")
@@ -201,7 +208,7 @@ target_compile_definitions(nib PRIVATE
 target_compile_options(nib PRIVATE -O3 -march=native -Wall -Wextra -Wno-unused-parameter)
 
 target_link_directories(nib PRIVATE "${ROCM_PATH}/lib")
-target_link_libraries(nib PRIVATE amdhip64 pthread dl)
+target_link_libraries(nib PRIVATE amdhip64 pthread dl ${NIB_SQLITE_LIB})
 
 set_target_properties(nib PROPERTIES
     BUILD_RPATH "${ROCM_PATH}/lib"
