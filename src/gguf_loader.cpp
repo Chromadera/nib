@@ -64,6 +64,7 @@ float verify_nvfp4_repack(
 // ============================================================================
 void ModelWeights::destroy()
 {
+    free_prism_vq4_overlay(*this);
     for (void * p : gpu_allocs) {
         if (p != nullptr) {
             (void)hipFree(p);
@@ -995,7 +996,12 @@ bool load_inkling_gguf(
             L.ffn_exp_probs_b = upload_f32(out_weights, stream, require(tensors, p + "exp_probs_b.bias"));
 
             // ---- MoE experts ----------------------------------------------
-            if (L.is_nvfp4) {
+            const char * prism_ov = std::getenv("INKLING_PRISM_OVERLAY");
+            if (prism_ov != nullptr && prism_ov[0] != '\0') {
+                L.is_prism_vq4 = true;
+                L.is_nvfp4     = false;
+                L.is_iq_moe    = false;
+            } else if (L.is_nvfp4) {
                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
                 const TensorInfo & tgu_s = require(tensors, p + "ffn_gate_up_exps.scale");
                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
@@ -1087,6 +1093,17 @@ bool load_inkling_gguf(
             }
         }
 
+        // ---- PRISM v2 overlay load (replaces all 24L MoE experts) ----------
+        if (const char * prism_ov = std::getenv("INKLING_PRISM_OVERLAY")) {
+            if (prism_ov[0] != '\0') {
+                int vram_exp = N_EXPERT;
+                if (const char * ve = std::getenv("INKLING_PRISM_VRAM_EXPERTS")) {
+                    vram_exp = std::atoi(ve);
+                }
+                load_prism_vq4_overlay(prism_ov, vram_exp, out_weights, stream);
+            }
+        }
+
         // ---- settle the stream ---------------------------------------------
         {
             hipError_t err = hipStreamSynchronize(stream);
@@ -1175,7 +1192,16 @@ bool load_inkling_gguf(
             yes(L.ffn_norm,       lp + "ffn_norm");
             yes(L.ffn_gate_inp,   lp + "ffn_gate_inp");
             yes(L.ffn_exp_probs_b, lp + "exp_probs_b");
-            if (L.is_nvfp4) {
+            if (L.is_prism_vq4) {
+                if (L.gate_up_prism.vram_experts > 0) {
+                    yes(L.gate_up_prism.d_lo8, lp + "gate_up_prism.d_lo8");
+                    yes(L.down_prism.d_lo8,    lp + "down_prism.d_lo8");
+                }
+                if (L.gate_up_prism.vram_experts < N_EXPERT) {
+                    yes(L.gate_up_prism.h_lo8, lp + "gate_up_prism.h_lo8");
+                    yes(L.down_prism.h_lo8,    lp + "down_prism.h_lo8");
+                }
+            } else if (L.is_nvfp4) {
                 yes(L.gate_up_nvfp4.qs,     lp + "gate_up_nvfp4.qs");
                 yes(L.gate_up_nvfp4.scales, lp + "gate_up_nvfp4.scales");
                 yes(L.gate_up_nvfp4.scale2, lp + "gate_up_nvfp4.scale2");
@@ -1214,7 +1240,10 @@ bool load_inkling_gguf(
         const auto t_end = std::chrono::steady_clock::now();
         const double secs = std::chrono::duration<double>(t_end - t_start).count();
         std::printf("[gguf] loaded %s in %.3f s\n", path.c_str(), secs);
-        if (n_iq_layers > 0) {
+        if (out_weights.prism_state != nullptr && out_weights.prism_state->enabled) {
+            std::printf("[gguf] MoE layers: %d PRISM VQ4 (%d/%d experts in VRAM)\n",
+                        N_LAYER_PHYS, out_weights.prism_state->vram_experts, N_EXPERT);
+        } else if (n_iq_layers > 0) {
             std::printf("[gguf] MoE layers: %d IQ/GSQ-RCO, %d NVFP4, %d Q8_0\n",
                         n_iq_layers, n_nvfp4_layers, n_q8_layers);
         }
@@ -1261,6 +1290,25 @@ size_t estimate_gguf_gpu_weight_bytes(const std::string & path, bool tok_embd_ho
     ::close(fd);
     if (map == MAP_FAILED) return 0;
 
+    const char * prism_ov = std::getenv("INKLING_PRISM_OVERLAY");
+    const bool has_prism = (prism_ov != nullptr && prism_ov[0] != '\0');
+    size_t prism_vram_bytes = 0;
+    if (has_prism) {
+        struct stat pst {};
+        if (::stat(prism_ov, &pst) == 0 && pst.st_size > 0) {
+            int vram_exp = N_EXPERT;
+            if (const char * ve = std::getenv("INKLING_PRISM_VRAM_EXPERTS")) {
+                if (ve[0] != '\0') vram_exp = std::atoi(ve);
+            }
+            vram_exp = std::max(0, std::min(N_EXPERT, vram_exp));
+            if (vram_exp > 0) {
+                prism_vram_bytes = static_cast<size_t>(
+                    (static_cast<double>(pst.st_size) * static_cast<double>(vram_exp)) /
+                    static_cast<double>(N_EXPERT)) + (size_t)4 * 1024 * 1024;
+            }
+        }
+    }
+
     size_t total = 0;
     try {
         const uint8_t * base = static_cast<const uint8_t *>(map);
@@ -1301,6 +1349,7 @@ size_t estimate_gguf_gpu_weight_bytes(const std::string & path, bool tok_embd_ho
                     total += R * K + R * (K / 32) * sizeof(__half);
                 }
             } else if (nd == 3) {
+                if (has_prism) continue;
                 const size_t K = static_cast<size_t>(dims[0]);
                 const size_t R = static_cast<size_t>(dims[1]);
                 const size_t E = static_cast<size_t>(dims[2]);
@@ -1332,6 +1381,9 @@ size_t estimate_gguf_gpu_weight_bytes(const std::string & path, bool tok_embd_ho
             } else if (ty == GGML_T_F16 || ty == GGML_T_BF16) {
                 total += nelem * 2;
             }
+        }
+        if (has_prism) {
+            total += prism_vram_bytes;
         }
     } catch (...) {
         total = 0;

@@ -23,7 +23,8 @@
 // Compile-time target architecture classification (device pass)
 // ----------------------------------------------------------------------------
 #if defined(__GFX11__) || defined(__gfx1100__) || defined(__gfx1101__) || \
-    defined(__gfx1102__) || defined(__gfx1103__)
+    defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || \
+    defined(__gfx1151__)
 #  define NIB_ARCH_RDNA3 1
 #else
 #  define NIB_ARCH_RDNA3 0
@@ -64,6 +65,7 @@ struct NibDeviceInfo {
     int    warp_size        = 32;
     size_t total_vram_bytes = 0;
     bool   is_rdna3         = false;
+    bool   is_rdna35        = false;
     bool   is_rdna4         = false;
     bool   valid            = false;
 };
@@ -102,6 +104,10 @@ inline const NibDeviceInfo & nib_device_info(int dev = -1) {
             if (std::strncmp(info.gcn_arch, "gfx12", 5) == 0) {
                 info.is_rdna4 = true;
                 std::strcpy(info.arch_family, "RDNA4");
+            } else if (std::strncmp(info.gcn_arch, "gfx115", 6) == 0) {
+                info.is_rdna3 = true;
+                info.is_rdna35 = true;
+                std::strcpy(info.arch_family, "RDNA3.5");
             } else if (std::strncmp(info.gcn_arch, "gfx11", 5) == 0) {
                 info.is_rdna3 = true;
                 std::strcpy(info.arch_family, "RDNA3");

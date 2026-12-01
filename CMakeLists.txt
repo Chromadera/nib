@@ -8,7 +8,7 @@ set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation path")
 set(HIP_COMPILER "${ROCM_PATH}/bin/hipcc" CACHE FILEPATH "HIP compiler")
 set(GPU_TARGET "gfx1100" CACHE STRING "AMD RDNA3/RDNA4 GPU target(s), semicolon-separated (gfx1100-gfx1103, gfx1200, gfx1201)")
 
-set(_NIB_SUPPORTED_TARGETS gfx1100 gfx1101 gfx1102 gfx1103 gfx1200 gfx1201)
+set(_NIB_SUPPORTED_TARGETS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201)
 set(_NIB_OFFLOAD_FLAGS "")
 set(_NIB_GPU_TARGETS_CLEAN "")
 foreach(_tgt IN LISTS GPU_TARGET)
@@ -20,7 +20,7 @@ foreach(_tgt IN LISTS GPU_TARGET)
     if(_idx EQUAL -1)
         message(FATAL_ERROR
             "Unsupported GPU_TARGET '${_tgt}'. Supported AMD RDNA3/RDNA4 targets: "
-            "gfx1100, gfx1101, gfx1102, gfx1103, gfx1200, gfx1201.")
+            "gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1200, gfx1201.")
     endif()
     list(APPEND _NIB_OFFLOAD_FLAGS "--offload-arch=${_tgt}")
     list(APPEND _NIB_GPU_TARGETS_CLEAN "${_tgt}")
@@ -141,6 +141,9 @@ if(NIB_HAVE_RDNA4_FP8)
         "${CMAKE_CURRENT_SOURCE_DIR}/include/kernels_iq.h")
 endif()
 
+add_hip_object(kernels_prism_vq4     "src/kernels_prism_vq4.hip"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/kernels_prism_vq4.h")
+
 set(NIB_HIP_OBJECTS
     ${repack_soa_OBJ}
     ${kernels_core_OBJ}
@@ -163,6 +166,7 @@ set(NIB_HIP_OBJECTS
     ${repack_iq_OBJ}
     ${kernels_moe_iq_OBJ}
     ${kernels_dflash2_mtp_OBJ}
+    ${kernels_prism_vq4_OBJ}
 )
 set(NIB_FP8_HOST_SOURCES "")
 if(NIB_HAVE_RDNA4_FP8)
@@ -175,6 +179,7 @@ add_custom_target(nib_hip_objs DEPENDS ${NIB_HIP_OBJECTS})
 
 add_executable(nib
     src/gguf_loader.cpp
+    src/prism_cpu_moe.cpp
     src/engine.cpp
     src/dspark_mtp.cpp
     src/dflash2_mtp.cpp
@@ -198,10 +203,15 @@ target_compile_definitions(nib PRIVATE
     NIB_GIT_SHA="${NIB_GIT_SHA}"
     NIB_GPU_TARGET="${NIB_GPU_TARGET_STR}"
 )
+find_package(OpenMP)
+
 target_compile_options(nib PRIVATE -O3 -march=native -Wall -Wextra -Wno-unused-parameter)
 
 target_link_directories(nib PRIVATE "${ROCM_PATH}/lib")
 target_link_libraries(nib PRIVATE amdhip64 pthread dl)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(nib PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 set_target_properties(nib PROPERTIES
     BUILD_RPATH "${ROCM_PATH}/lib"
@@ -216,6 +226,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna_kernels.hip")
         "${CMAKE_CURRENT_SOURCE_DIR}/include/kernels_wmma_fp8.h")
     add_executable(nib_kernel_test
         ${test_rdna_kernels_OBJ}
+        src/prism_cpu_moe.cpp
         ${NIB_FP8_HOST_SOURCES}
         ${NIB_HIP_OBJECTS}
     )
@@ -226,7 +237,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna_kernels.hip")
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${ROCM_PATH}/include")
     target_compile_definitions(nib_kernel_test PRIVATE __HIP_PLATFORM_AMD__)
     target_link_directories(nib_kernel_test PRIVATE "${ROCM_PATH}/lib")
+    target_compile_options(nib_kernel_test PRIVATE -O3 -march=native)
     target_link_libraries(nib_kernel_test PRIVATE amdhip64 pthread dl)
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(nib_kernel_test PRIVATE OpenMP::OpenMP_CXX)
+    endif()
     set_target_properties(nib_kernel_test PROPERTIES
         BUILD_RPATH "${ROCM_PATH}/lib"
         INSTALL_RPATH "${ROCM_PATH}/lib"

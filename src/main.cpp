@@ -143,7 +143,15 @@ static void print_usage(const char * argv0) {
         "                               RDNA4 gfx1200/gfx1201 only: NVFP4 MoE GEMMs of prefill micro-batches\n"
         "                               with M > 256 tokens on FP8 WMMA (default off; env INKLING_FP8_PREFILL,\n"
         "                               INKLING_FP8_MIN_M=0..1024; CLI wins).  selftest --fp8-prefill gates\n"
-        "                               a ubatch-sized FP8 vs FP16 prefill.\n",
+        "                               a ubatch-sized FP8 vs FP16 prefill.\n"
+        "PRISM v3 VQ4+LDLQ MoE overlay (every mode):\n"
+        "  --prism-overlay <file.prism_vq4>\n"
+        "                               replace all 24L GGUF MoE experts with a PRISM v3 VQ4+LDLQ overlay\n"
+        "                               (env INKLING_PRISM_OVERLAY; CLI wins; dense weights/tokenizer come from -m)\n"
+        "  --prism-vram-experts <0..128>\n"
+        "                               number of PRISM experts resident in GPU VRAM (default 128 = 100% GPU;\n"
+        "                               <128 enables zero-repack hybrid GPU + AVX-512/AVX2 CPU offload;\n"
+        "                               env INKLING_PRISM_VRAM_EXPERTS; CLI wins)\n",
         NIB_VERSION, NIB_GPU_TARGET, argv0);
 }
 
@@ -1316,6 +1324,27 @@ int main(int argc, char ** argv) {
         else if (a == "--default-min-p" && i + 1 < argc) serve_default_min_p = (float)std::atof(argv[++i]);
         else if (a == "--default-top-k" && i + 1 < argc) serve_default_top_k = std::atoi(argv[++i]);
         else if (a == "--no-vision") no_vision = true;
+        else if (a == "--prism-overlay") {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::fprintf(stderr, "Missing path for --prism-overlay\n");
+                return 1;
+            }
+            ::setenv("INKLING_PRISM_OVERLAY", argv[++i], 1);
+        }
+        else if (a == "--prism-vram-experts") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Missing integer count for --prism-vram-experts (expected 0..%d)\n", N_EXPERT);
+                return 1;
+            }
+            const char * raw = argv[++i];
+            char * endp = nullptr;
+            const long v = std::strtol(raw, &endp, 10);
+            if (endp == raw || *endp != '\0' || v < 0 || v > N_EXPERT) {
+                std::fprintf(stderr, "Invalid --prism-vram-experts '%s' (expected an integer in 0..%d)\n", raw, N_EXPERT);
+                return 1;
+            }
+            ::setenv("INKLING_PRISM_VRAM_EXPERTS", raw, 1);
+        }
     }
 
     cfg.swa_cap = std::max(cfg.swa_cap, SWA_WINDOW + cfg.prefill_ubatch);
@@ -1574,6 +1603,27 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
+    if (mode == "tokenize") {
+        InklingEngine eng;
+        cfg.max_ctx = 2048;
+        if (!eng.init(model_path, cfg, false)) return 1;
+        BpeTokenizer bpe;
+        bpe.init(eng.tokenizer());
+        std::ifstream tf(tokens_path);
+        if (!tf) { std::fprintf(stderr, "Cannot open text file '%s'\n", tokens_path.c_str()); return 1; }
+        std::string txt((std::istreambuf_iterator<char>(tf)), std::istreambuf_iterator<char>());
+        auto ids = bpe.encode(txt);
+        std::ofstream of(out_path.empty() ? "tokens.txt" : out_path);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (i) of << ' ';
+            of << ids[i];
+        }
+        of << '\n';
+        std::printf("[tokenize] %zu chars -> %zu tokens written to %s\n", txt.size(), ids.size(),
+                    out_path.empty() ? "tokens.txt" : out_path.c_str());
+        return 0;
+    }
+
     if (mode == "ppl" || mode == "oracle") {
         cfg.need_all_logits_buf = (mode == "ppl"); // oracle only scores the last row
         auto toks = load_token_ids_file(tokens_path);
@@ -1629,6 +1679,12 @@ int main(int argc, char ** argv) {
                 }
             } else {
                 eng.prefill(chunk, /*compute_all_logits=*/true, &logits);
+            }
+            if (const char * dlp = std::getenv("INKLING_DUMP_ALL_LOGITS")) {
+                if (dlp[0] != '\0') {
+                    std::ofstream lof(dlp, (c == 0) ? std::ios::binary : (std::ios::binary | std::ios::app));
+                    lof.write(reinterpret_cast<const char *>(logits.data()), logits.size() * sizeof(float));
+                }
             }
             // Match llama-perplexity: evaluate positions [n_ctx_chunk/2 .. n_ctx_chunk - 2] predicting [n_ctx_chunk/2 + 1 .. n_ctx_chunk - 1]
             const int first = n_ctx_chunk / 2;

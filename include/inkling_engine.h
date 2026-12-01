@@ -9,6 +9,7 @@
 
 #include "nib_arch.h"
 #include "iq_types.h"
+#include "kernels_prism_vq4.h"
 
 namespace inkling {
 
@@ -246,6 +247,9 @@ struct PhysLayerWeights {
     bool            is_iq_moe = false;
     SoaIQExperts    gate_up_iq;    // [128, 2304, 2304] (GSQ-RCO IQ/Q2_0)
     SoaIQExperts    down_iq;       // [128, 2304, 1152] (GSQ-RCO Q2_0/IQ4_NL)
+    bool            is_prism_vq4 = false;
+    PrismVQ4Matrix  gate_up_prism;
+    PrismVQ4Matrix  down_prism;
 };
 
 struct LoopLayerWeights {
@@ -268,6 +272,7 @@ struct ModelWeights {
     // Owned GPU backing allocations to free on destroy
     std::vector<void *> gpu_allocs;
     size_t total_vram_bytes = 0;
+    PrismOverlayState * prism_state = nullptr;
 
     // --cpu-embd: pinned, GPU-mapped host allocations (hipHostMalloc(Mapped)).
     // Stored as HOST pointers (freed with hipHostFree); the matrices hold the

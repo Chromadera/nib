@@ -229,6 +229,9 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
         return false;
     }
     total_vram_bytes_ = weights_.total_vram_bytes;
+    if (weights_.prism_state != nullptr && weights_.prism_state->vram_experts < N_EXPERT) {
+        cfg_.use_hip_graph = false;
+    }
 
     alloc_state_and_scratch();
     reset_state();
@@ -2116,7 +2119,19 @@ void InklingEngine::record_layer(
     float * const ffn_raw = ((verify_mode_ || verify_m_ > 0) && !batch_slots_active_)
         ? (d_verify_raw_ + ((size_t)slot * MAX_VERIFY_TOKENS + (verify_mode_ ? verify_row_ : 0)) * N_SCONV_CHANNELS + 2 * N_KV + N_EMBD)
         : nullptr;
-    if (verify_m_ > 0 && !batch_slots_active_ && std::getenv("INKLING_VROW_MOE") != nullptr) {
+    if (L.is_prism_vq4 && L.gate_up_prism.vram_experts < N_EXPERT && !batch_slots_active_) {
+        if (n_tokens == 1) {
+            launch_moe_prism_vq4_decode(
+                L.gate_up_prism, L.down_prism, weights_.prism_state,
+                x_norm_, topk_ids_, topk_w_, buf_moe_act_dec_, cur_out, stream_,
+                L.ffn_post_conv, ffn_hist, buf_ffn_inp_, ffn_raw);
+        } else {
+            launch_moe_prism_vq4_prefill(
+                L.gate_up_prism, L.down_prism, weights_.prism_state,
+                x_norm_, topk_ids_, topk_w_, buf_moe_act_dec_, cur_out, n_tokens, stream_,
+                L.ffn_post_conv, ffn_hist, buf_ffn_inp_, ffn_raw);
+        }
+    } else if (verify_m_ > 0 && !batch_slots_active_ && std::getenv("INKLING_VROW_MOE") != nullptr) {
         // A/B fallback: the exact shipped per-row fused decode MoE + post-conv.
         for (int vr = 0; vr < n_tokens; ++vr) {
             if (L.is_nvfp4) {
@@ -2153,7 +2168,14 @@ void InklingEngine::record_layer(
                                 d_verify_unique_, d_verify_mask_, d_verify_slot_,
                                 d_verify_w_, d_verify_cnt_, d_verify_list_,
                                 d_num_unique_, stream_);
-        if (L.is_nvfp4) {
+        if (L.is_prism_vq4) {
+            launch_verify_moe_prism_vq4(L.gate_up_prism, L.down_prism, weights_.prism_state,
+                                        x_norm_, N_EMBD,
+                                        d_verify_unique_, d_verify_mask_, d_verify_slot_,
+                                        d_verify_w_, d_verify_cnt_, d_verify_list_,
+                                        d_num_unique_, n_tokens,
+                                        buf_verify_act_, buf_moe_slot_, stream_);
+        } else if (L.is_nvfp4) {
             launch_verify_moe_gu_nvfp4(L.gate_up_nvfp4, x_norm_, N_EMBD,
                                        d_verify_unique_, d_verify_mask_, d_verify_slot_,
                                        d_verify_w_, d_verify_cnt_, d_verify_list_,
@@ -2246,7 +2268,12 @@ void InklingEngine::record_layer(
         // independently selectable (so a single stage can be measured against
         // the shipped kernel with everything else fixed); the fused path
         // replaces both stages plus one graph node per MoE layer.
-        if (L.is_nvfp4) {
+        if (L.is_prism_vq4) {
+            launch_moe_prism_vq4_decode(
+                L.gate_up_prism, L.down_prism, weights_.prism_state,
+                x_norm_, topk_ids_, topk_w_, buf_moe_act_dec_, cur_out, stream_,
+                L.ffn_post_conv, ffn_hist, buf_ffn_inp_, ffn_raw);
+        } else if (L.is_nvfp4) {
             if (cfg_.fdot2_moe == 4) {
                 launch_moe_nvfp4_fdot2_split(
                     L.gate_up_nvfp4, L.down_nvfp4, x_norm_,
@@ -2361,7 +2388,12 @@ void InklingEngine::record_layer(
             }
         }
     } else {
-        if (L.is_nvfp4 && fp8_moe_prefill_ && n_tokens > cfg_.fp8_min_m) {
+        if (L.is_prism_vq4) {
+            launch_moe_prism_vq4_prefill_wmma(
+                L.gate_up_prism, L.down_prism, weights_.prism_state,
+                x_norm_, topk_ids_, topk_w_, moe_scratch_, cur_out, n_tokens, stream_,
+                L.ffn_post_conv, ffn_hist, buf_ffn_inp_, cfg_.prefill_ubatch);
+        } else if (L.is_nvfp4 && fp8_moe_prefill_ && n_tokens > cfg_.fp8_min_m) {
             launch_moe_nvfp4_prefill_fp8_wmma(
                 L.gate_up_nvfp4, L.down_nvfp4, x_norm_,
                 topk_ids_, topk_w_, moe_scratch_, cur_out, n_tokens, stream_,

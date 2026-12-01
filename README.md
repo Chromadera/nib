@@ -4,12 +4,12 @@
 
 # Nib
 
-**Nib** is a native, zero-framework C++17 / AMD RDNA3 & RDNA4 HIP inference engine for **Inkling 2 Mini** (26B looped hybrid-attention MoE + Vision + DSpark & DFlash 2 speculative decoding), built from scratch for **AMD RDNA3 (`gfx1100`–`gfx1103`) and RDNA4 (`gfx1200`, `gfx1201`) GPUs**.
+**Nib** is a native, zero-framework C++17 / AMD RDNA3, RDNA3.5 & RDNA4 HIP inference engine for **Inkling 2 Mini** (26B looped hybrid-attention MoE + Vision + DSpark & DFlash 2 speculative decoding), built from scratch for **AMD RDNA3 (`gfx1100`–`gfx1103`), RDNA3.5 (`gfx1150`, `gfx1151`), and RDNA4 (`gfx1200`, `gfx1201`) GPUs**.
 
-It runs end-to-end on **16 GB, 20 GB, and 24–48 GB AMD GPUs** via three native-NVFP4 GGUF tiers (`NVFP4-Mixed`, `NVFP4-23`, `NVFP4-All`) and **ISTA-DASLab GSQ-RCO GGUFs** (`IQ3_S`, `IQ3_XXS`, `Q2_K_XL`, `IQ2_S`) with **zero SGPR/VGPR/private-segment register spills and zero hollow stubs** across every kernel object:
+It runs end-to-end on **12 GB, 16 GB, 20 GB, and 24–48 GB AMD GPUs** via three native-NVFP4 GGUF tiers (`NVFP4-Mixed`, `NVFP4-23`, `NVFP4-All`), **PRISM v3 (`VQ4 + LDLQ`) 3-bit-class MoE overlays** (`PRISM-v3-All12b`, `PRISM-v3-ArmB`), and **ISTA-DASLab GSQ-RCO GGUFs** (`IQ3_S`, `IQ3_XXS`, `Q2_K_XL`, `IQ2_S`) with **zero SGPR/VGPR/private-segment register spills and zero hollow stubs** across every kernel object:
 - **24–48 GB (`RX 7900 XTX`, `Radeon AI PRO R9700`, `W7900`, `W7800`):** Fits **full `262,848` context**, **`Q8_0` KV + centroid-damped Quest sparse attention (`--sparse-pages 224`)**, **lossless DSpark or DFlash 2 Multi-Token Prediction (MTP)**, and the **23-layer Vision Encoder** simultaneously inside **22.18–23.08 GiB true VRAM** (`--slots 1..8`) with a transient single-arena ViT workspace (`~132 MiB` at `1080p`, `~416 MiB` max at `4K`, freed immediately after each encode).
 - **20 GB (`RX 7900 XT`):** With `NVFP4-23` (`14.99 GiB`, `0.00483` KLD), unlocks **full `262,848` `q4_1`/`q4_0` context + MTP across `--slots 1..8`** (`163.2` solo / `200.9` `c = 4` / `206.4 tok/s` `c = 8` agg) and **`4K` / `2560²` Vision + MTP at `262,848`** with `0 MB` GTT spill.
-- **16 GB (`RX 9070 XT` RDNA4, `RX 7800 XT` RDNA3, `RX 9060 XT` RDNA4):** With **ISTA-DASLab GSQ-RCO** (`8.36–10.64 GiB` files, `8.36–10.49 GiB` weights in VRAM), unlocks **106K–262K pure-VRAM `q8_0` KV context + DSpark or DFlash 2 MTP** (`134.6–140.5 tok/s` BetterBench weighted decode, `4,351–4,829 tok/s` RDNA4 FP8 WMMA prefill up to `204K` prompt tokens on RX 9070 XT). With **`NVFP4-All`** (`14.52 GiB`, `0.00529` KLD), runs up to `73,728` `q4_0` / `45,056` `q4_1` (`5,781–5,981 tok/s` RDNA4 FP8 prefill, `98.0 tok/s` decode, `163.8 tok/s` `c = 4` agg on RX 9070 XT) and `69,632` (`RX 7800 XT`) / `73,728` (`RX 9060 XT`) plus `1080p/1440p` Vision with `0 MB` excess GTT spill.
+- **12–16 GB (`RX 9070 XT`, `RX 7800 XT`, `RX 9060 XT`, `RX 7700 XT`, Strix Halo `gfx1151`):** With **PRISM v3 (`VQ4 + LDLQ`)** (`8.90 GiB` All-12b / `7.95 GiB` Arm B overlays; `10.53` / `9.58 GiB` total GPU weights, `0.0285` / `0.0429` KLD vs. `NVFP4-Mixed`), fits **full `262K` `q8_0` KV + DFlash 2 / DSpark MTP inside `14.92–16.01 GiB` VRAM** (`115–120 tok/s` plain / `146.5–158.5 tok/s` DFlash 2, `4,416–4,502 tok/s` `pp1024` on RX 7900 XTX) — or runs on **12 GB GPUs** (`9.58 GiB` resident or hybrid GPU+CPU via `--prism-vram-experts`). With **ISTA-DASLab GSQ-RCO** (`8.36–10.64 GiB` files, `8.36–10.49 GiB` weights in VRAM), unlocks **106K–262K pure-VRAM `q8_0` KV context + DSpark or DFlash 2 MTP** (`134.6–140.5 tok/s` BetterBench weighted decode, `4,351–4,829 tok/s` RDNA4 FP8 WMMA prefill up to `204K` prompt tokens on RX 9070 XT). With **`NVFP4-All`** (`14.52 GiB`, `0.00529` KLD), runs up to `73,728` `q4_0` / `45,056` `q4_1` (`5,781–5,981 tok/s` RDNA4 FP8 prefill, `98.0 tok/s` decode, `163.8 tok/s` `c = 4` agg on RX 9070 XT) and `69,632` (`RX 7800 XT`) / `73,728` (`RX 9060 XT`) plus `1080p/1440p` Vision with `0 MB` excess GTT spill.
 
 ---
 
@@ -105,9 +105,20 @@ Verified end-to-end against [`google-deepmind/gbench`](https://github.com/google
 | **Nib Pack (`NVFP4-Mixed`)** | `L0–19` / `L20–23` | **17.63 GB** (`16.42 GiB`) | **`0.0033`** *(3-way: `0.00347`)* | **`97.46%`** | **`6.7696`** *(Nib: **`6.7727`**)* | vs. `ggml-org` `Q8_0` (`40 × 512`) |
 | **Nib Pack (`NVFP4-23`)** | `L0–22` / `L23` | **16.10 GB** (`14.99 GiB`) | **`0.00483`** | **`97.10%`** | **`6.7758`** | vs. `ggml-org` `Q8_0` (`40 × 512`) |
 | **Nib Pack (`NVFP4-All`)** | `L0–23` / none | **15.59 GB** (`14.52 GiB`) | **`0.00529`** | **`96.98%`** | **`6.7791`** | vs. `ggml-org` `Q8_0` (`40 × 512`) |
+| **Nib Pack (`PRISM-v3-All12b`)** | `24×12b` VQ4 + LDLQ | **9.56 GB** (`8.90 GiB` ov) | **`0.02846`** | **`92.95%`** *(Top-5 `99.83%`)* | **`6.8682`** | vs. `NVFP4-Mixed` (`40 × 512`, Nib) |
+| **Nib Pack (`PRISM-v3-ArmB`)** | `24×10b/12b` VQ4 + LDLQ | **8.54 GB** (`7.95 GiB` ov) | **`0.04288`** | **`91.31%`** *(Top-5 `99.64%`)* | **`6.9396`** | vs. `NVFP4-Mixed` (`40 × 512`, Nib) |
 | [`ggml-org` `IQ4_NL`](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF) | standard 4-bit | 17.63 GB (`16.42 GiB`) | `0.0095` | `95.5%` | — | vs. `BF16` upcast (`40 × 512`) |
 | [`unsloth` `UD-Q4_K_XL`](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) | dynamic 4-bit | 17.63 GB (`16.42 GiB`) | `0.0107` | `98.0%` | — | vs. `UD-Q8_K_XL` (Unsloth held-out) |
 | [`ggml-org` `Q8_0`](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF) *(ref)* | all 8-bit | 27.82 GB (`25.91 GiB`) | `0.0030` | `97.6%` | `6.7754` | vs. `BF16` upcast (`40 × 512`) |
+
+#### PRISM v3 (`VQ4 + LDLQ`) Real-Silicon Performance (RX 7900 XTX, `262K` `q8_0` KV, `--sparse-pages 224`)
+
+| Model | Total VRAM (`262K` `q8_0` KV) | `pp512` (`d=0` → `261K`) | `pp1024` (`d=0` → `261K`) | `tg128` (`d=0` → `261K`) | `DFlash 2` (`n=384`, VRAM) | `DSpark` (`n=384`, VRAM) |
+|---|---:|---:|---:|---:|---:|---:|
+| **`PRISM-v3-All12b`** | **15.31–15.61 GiB** | `3,786` → `2,790 tok/s` | **`4,416`** → `3,176 tok/s` | **`115.1`** → `108.2 tok/s` | **`146.5 tok/s`** (`2.83` acc, **`15.86 GiB`**) | `137.2 tok/s` (`2.17` acc, `16.01 GiB`) |
+| **`PRISM-v3-ArmB`** | **14.36–14.66 GiB** | `3,805` → `2,810 tok/s` | **`4,502`** → `3,201 tok/s` | **`119.6`** → `112.8 tok/s` | **`158.5 tok/s`** (`3.35` acc, **`14.92 GiB`**) | `144.3 tok/s` (`2.51` acc, `15.06 GiB`) |
+| `GSQ-RCO-IQ3_S` *(ref)* | 15.27–15.58 GiB | `4,495` → `3,167 tok/s` | `5,046` → `3,514 tok/s` | `104.2` → `98.4 tok/s` | `167.9 tok/s` (`3.46` acc, `15.81 GiB`) | `169.9 tok/s` (`2.76` acc, `15.95 GiB`) |
+| `NVFP4-Mixed` *(ref)* | 21.12–21.42 GiB | `4,818` → `3,317 tok/s` | `5,302` → `3,612 tok/s` | `133.5` → `124.6 tok/s` | `167.3 tok/s` (`2.63` acc, `21.68 GiB`) | `161.9 tok/s` (`2.10` acc, `21.82 GiB`) |
 
 <details>
 <summary>Full KLD distributions &amp; methodology</summary>
@@ -116,6 +127,7 @@ Verified end-to-end against [`google-deepmind/gbench`](https://github.com/google
 - **`NVFP4-Mixed` (local XTX / 3-way control)**: Mean `0.003289 ± 0.000086` (`0.003470 ± 0.000166` 3-way) · Median `0.001262` (`0.001255`) · p95 `0.012395` (`0.012520`) · p99 `0.032347` (`0.032821`) · Log-PPL Corr **`99.86%`** · RMS Δp `1.416%` (`1.521%`).
 - **`NVFP4-23` (`-1.43 GiB` vs. Mixed)**: Mean `0.004832 ± 0.000159` · Median `0.001933` · p90 `0.010844` · p95 `0.018106` · p99 `0.043524` · Log-PPL Corr **`99.84%`** · ΔPPL `+0.0097 ± 0.0095` · RMS Δp `1.757%`.
 - **`NVFP4-All` (`-1.90 GiB` vs. Mixed)**: Mean `0.005289 ± 0.000161` · Median `0.002264` · p90 `0.011927` · p95 `0.019255` · p99 `0.046761` · Log-PPL Corr **`99.83%`** · ΔPPL `+0.0131 ± 0.0098` · RMS Δp `1.803%`.
+- **`PRISM-v3-All12b` / `PRISM-v3-ArmB` (`-5.81 / -6.76 GiB` VRAM vs. Mixed)**: Measured on `40 × 512` (`10,200` tokens) vs. `NVFP4-Mixed` (`PPL = 6.7647`). `All-12b`: Mean KLD `0.028463` · Median `0.012458` · p95 `0.099151` · Top-1 `92.95%` · Top-5 `99.83%` · Logit Cosine `0.9905`. `Arm B`: Mean KLD `0.042882` · Median `0.018665` · p95 `0.151393` · Top-1 `91.31%` · Top-5 `99.64%` · Logit Cosine `0.9865`.
 - **Linear layer slope**: Quantizing `L20–22` adds `+0.00136` Mean KLD (`+0.00095` KLD/GiB); quantizing `L23` adds only **`+0.00046`** Mean KLD (`+0.00097` KLD/GiB), making `NVFP4-All` an easy win on 16 GB cards (`3–4×` more context and working Vision).
 - **Note**: `BF16` (`52.2 GB`) is an upcast of Thinking Machines' native `NVFP4 (L0..19) + MXFP8 (L20..23)` release, and `Q8_0` sits at `0.0030` KLD against it. Cross-repo figures are shown for context only (`ggml-org` measures against `BF16`; this pack and Unsloth measure against 8-bit references; Unsloth evaluates on a separate held-out set).
 
@@ -127,8 +139,8 @@ Full breakdown (including MRCR per-bin heatmap, `nexusraven_api_eval`, `docvqa`,
 
 ## Architecture
 
-- **Custom RDNA3 & RDNA4 HIP Kernels (`gfx1100`–`gfx1103`, `gfx1200`, `gfx1201`)**: Hand-written Wave32 kernels (`v_dot4_i32_i8`, `v_dot2_f32_f16`, native RDNA3 256-bit and RDNA4 128-bit FP16 WMMA prefill with `--ubatch 1024`, pipelined `TM=32/64/128` FP16 IQ MoE + bit-exact packed FP16 IQ dequant, 8-warp `<128,128,4,2>` dense Q8 WMMA, plus **RDNA4 native FP8 WMMA prefill** via `--fp8-prefill --ubatch 1024` on `gfx1200`/`gfx1201`, fused RMSNorm+QKV, fused MoE gate/up/down, zero-extra-scratch split-K FlashAttention with relative bias and sinks, and arch-native L0/L1 cache coherence) with **WGP-aware co-residency guards** (safe across 48/42/35/32/30/16-WGP GPUs) and **0 register spills / 0 hollow stubs** verified via `scripts/spill_audit.sh`.
-- **16-Byte-Aligned GPU SoA Repacking (Dynamic NVFP4, Q8_0, and ISTA-DASLab GSQ-RCO)**: Loads `NVFP4-Mixed` (`L0..19` NVFP4), `NVFP4-23` (`L0..22` NVFP4), `NVFP4-All` (`L0..23` NVFP4), or **ISTA-DASLab GSQ-RCO GGUFs** (`IQ3_S`, `IQ3_XXS`, `Q2_K_XL`, `IQ2_S` — supporting `IQ2_S`, `IQ2_XXS`, `IQ3_S`, `IQ3_XXS`, `Q2_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`) directly via `mmap` and repacks weights on GPU into coalesced layouts.
+- **Custom RDNA3, RDNA3.5 & RDNA4 HIP Kernels (`gfx1100`–`gfx1103`, `gfx1150`–`gfx1151`, `gfx1200`, `gfx1201`)**: Hand-written Wave32 kernels (`v_dot4_i32_i8`, `v_dot2_f32_f16`, native RDNA3 256-bit and RDNA4 128-bit FP16 WMMA prefill with `--ubatch 1024`, pipelined `TM=32/64/128` FP16 IQ MoE + bit-exact packed FP16 IQ dequant, **PRISM v3 VQ4+LDLQ grouped FP16 WMMA prefill + `half4` LDS decode + deduplicated batched verify**, 8-warp `<128,128,4,2>` dense Q8 WMMA, plus **RDNA4 native FP8 WMMA prefill** via `--fp8-prefill --ubatch 1024` on `gfx1200`/`gfx1201`, fused RMSNorm+QKV, fused MoE gate/up/down, zero-extra-scratch split-K FlashAttention with relative bias and sinks, and arch-native L0/L1 cache coherence) with **WGP-aware co-residency guards** (safe across 48/42/35/32/30/16-WGP GPUs) and **0 register spills / 0 hollow stubs** verified via `scripts/spill_audit.sh`.
+- **16-Byte-Aligned GPU SoA Repacking (Dynamic NVFP4, Q8_0, PRISM v3 VQ4+LDLQ, and ISTA-DASLab GSQ-RCO)**: Loads `NVFP4-Mixed` (`L0..19` NVFP4), `NVFP4-23` (`L0..22` NVFP4), `NVFP4-All` (`L0..23` NVFP4), or **ISTA-DASLab GSQ-RCO GGUFs** (`IQ3_S`, `IQ3_XXS`, `Q2_K_XL`, `IQ2_S`) directly via `mmap` and repacks weights on GPU into coalesced layouts. Pass `--prism-overlay <file.prism_vq4>` (or `INKLING_PRISM_OVERLAY`) to replace all 24 MoE layers with a **PRISM v3 VQ4+LDLQ** 4D vector-quantized overlay (`10b` 2.625 bpw / `12b` 3.125 bpw, FWHT-128 incoherence rotation, optional zero-repack hybrid GPU + AVX-512/AVX2 CPU cold-expert offload via `--prism-vram-experts <0..128>`).
 - **Full-Graph Static HIP Graphs**: Single-token decode (288–452 nodes), batched MTP verification (`m=2..8`, 698–1208 nodes), DSpark & DFlash 2 draft/commit steps, and per-slot-combination multi-stream decode (`B=2..8`) execute with near-zero CPU launch overhead.
 - **Multi-Slot Continuous Batching (`--slots 1..8`)**: Zero-copy Global KV + Quest page partitioning (`65,536` tokens/slot at 4 slots, `32,768` tokens/slot at 8 slots, full `262,848` context on slot 0 when solo), per-slot SWA rings + short-conv histories + prefix KV caches, chunked prefill interleaving, and automatic switch between solo MTP and batched multi-slot HIP Graphs. Prefix caches cover **multimodal** prompts too: image segments are keyed by a 128-bit content hash, so a conversation that keeps re-sending the same image(s) replays the cached KV instead of re-running the ViT and prefill on every turn.
 - **262k Centroid-Damped Quest Sparse Global Attention + SWA**: Sliding-window attention (`1536` cap) paired with native NoPE-basis centroid-damped Quest (`k_mean`, `k_rad`, $\alpha = 0.25$, up to 254 pages; recommended `--sparse-pages 224`) on global attention layers and FWHT-rotated `Q8_0` / `Q4_1` KV cache. Prefill runs **exact dense FA** up to 64K tokens and an exact per-token FP16 WMMA scorer (`>= 224` pages) beyond 64K.
@@ -195,7 +207,7 @@ cmake --build build -j
 
 ## Weights Setup
 
-Download the GGUF tier for your GPU's VRAM from Hugging Face — either [`degenmeowster/Inkling-2-Mini-Nib-Pack`](https://huggingface.co/degenmeowster/Inkling-2-Mini-Nib-Pack) (NVFP4 tiers + DSpark MTP + Vision) or [`ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) (2–3 bit GSQ-RCO quants for deep `q8_0` context + MTP on 16 GB GPUs) — and optionally the **DFlash 2** drafter ([`incoai/Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2)):
+Download the GGUF tier for your GPU's VRAM from Hugging Face — either [`degenmeowster/Inkling-2-Mini-Nib-Pack`](https://huggingface.co/degenmeowster/Inkling-2-Mini-Nib-Pack) (NVFP4 tiers + **PRISM v3 VQ4+LDLQ overlays** + DSpark MTP + Vision) or [`ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF`](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) (2–3 bit GSQ-RCO quants for deep `q8_0` context + MTP on 16 GB GPUs) — and optionally the **DFlash 2** drafter ([`incoai/Inkling-2-Mini-DFlash2`](https://huggingface.co/incoai/Inkling-2-Mini-DFlash2)):
 
 ```bash
 # 24–48 GB GPUs (RX 7900 XTX, R9700, W7900, W7800) — NVFP4-Mixed + DSpark MTP + Vision
@@ -206,26 +218,32 @@ hf download degenmeowster/Inkling-2-Mini-Nib-Pack --local-dir models \
 hf download degenmeowster/Inkling-2-Mini-Nib-Pack --local-dir models \
   --include "Inkling-2-Mini-NVFP4-23.gguf" "mtp.safetensors" "draft_shortlist.bin" "mmproj-Inkling-2-Mini-Q8_0.gguf"
 
-# 16 GB GPUs (RX 9070 XT, RX 7800 XT, RX 9060 XT) — GSQ-RCO (deep q8_0 + MTP) or NVFP4-All
+# 12–16 GB GPUs — PRISM v3 (All-12b or Arm B) + base GGUF (for dense Q8_0 weights & tokenizer) + DFlash 2
+hf download degenmeowster/Inkling-2-Mini-Nib-Pack --local-dir models \
+  --include "Inkling-2-Mini-NVFP4-All.gguf" "Inkling-2-Mini-PRISM-v3-All12b.prism_vq4" "Inkling-2-Mini-PRISM-v3-ArmB.prism_vq4"
+hf download incoai/Inkling-2-Mini-DFlash2 --local-dir models/dflash2
+
+# 16 GB GPUs — ISTA-DASLab GSQ-RCO alternative (deep q8_0 + MTP)
 hf download ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF --local-dir models \
   --include "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
-hf download incoai/Inkling-2-Mini-DFlash2 --local-dir models/dflash2
 ```
 
-Or place/symlink the files manually in `models/` (or pass paths via CLI flags `-m`, `--mtp`, `--mmproj` or env vars `NIB_MODEL`, `NIB_MMPROJ`):
+Or place/symlink the files manually in `models/` (or pass paths via CLI flags `-m`, `--prism-overlay`, `--mtp`, `--mmproj` or env vars `NIB_MODEL`, `INKLING_PRISM_OVERLAY`, `NIB_MMPROJ`):
 
 | File | Precision | Size | Mean KLD | Target VRAM Tier |
 |---|---|--:|--:|---|
 | `models/Inkling-2-Mini-NVFP4-Mixed.gguf` | NVFP4 (`L0..19` MoE) + Q8_0 (`L20..23` MoE, attn, embd, head) | 16.42 GiB | `0.0033` | **24–48 GB** (native precision grid) |
 | `models/Inkling-2-Mini-NVFP4-23.gguf` | NVFP4 (`L0..22` MoE) + Q8_0 (`L23` MoE, attn, embd, head) | 14.99 GiB | `0.00483` | **20 GB** (`-1.43 GiB`; unlocks 262K + MTP + Vision) |
 | `models/Inkling-2-Mini-NVFP4-All.gguf` | NVFP4 (`L0..23` MoE) + Q8_0 (attn, embd, head) | 14.52 GiB | `0.00529` | **16 GB** (`-1.90 GiB`; up to 74K `q4_0` + Vision, no MTP) |
+| `models/Inkling-2-Mini-PRISM-v3-All12b.prism_vq4` | PRISM v3 `24×12b` VQ4+LDLQ MoE overlay *(pairs with any base GGUF)* | 8.90 GiB *(10.53 GiB GPU total)* | `0.0285` *(vs. Mixed)* | **16 GB** (fits **262K `q8_0` KV + DFlash 2/DSpark** in `15.86–16.01 GiB`) |
+| `models/Inkling-2-Mini-PRISM-v3-ArmB.prism_vq4` | PRISM v3 `24×10b/12b` VQ4+LDLQ MoE overlay *(pairs with any base GGUF)* | 7.95 GiB *(9.58 GiB GPU total)* | `0.0429` *(vs. Mixed)* | **12–16 GB** (fits **12 GB** resident or **16 GB** + 262K `q8_0` + DFlash 2 in `14.92 GiB`) |
 | `models/Inkling-2-Mini-GSQ-RCO-{IQ3_S,IQ3_XXS,Q2_K_XL,IQ2_S}.gguf` | ISTA-DASLab GSQ-RCO (IQ2/IQ3/Q2_K MoE + K-quant/Q8_0 dense) | 10.64 / 9.88 / 9.12 / 8.36 GiB *(10.49 / 9.78 / 9.04 / 8.36 GiB in VRAM)* | — | **16 GB** (unlocks **106K–262K `q8_0` KV + DSpark / DFlash 2**) |
 | `models/mtp.safetensors` | BF16 (repacked to SoA Q8_0 on load) | 606 MiB | — | **DSpark** 3-layer MTP drafter (`~687 MiB` VRAM) |
 | `models/dflash2/` | BF16 (repacked to SoA Q8_0 on load) | 945 MiB | — | **DFlash 2** 5-layer parallel block drafter (`~549 MiB` VRAM, auto-detected by `--mtp`) |
 | `models/draft_shortlist.bin` | int32 vocab map (32,834 rows) | 256 KiB | — | Included in repo; used by DSpark (`mtp.safetensors`) |
 | `models/mmproj-Inkling-2-Mini-Q8_0.gguf` | Q8_0 + F16/F32 | 330 MiB | — | Optional 23-layer Vision Encoder |
 
-> **Why three NVFP4 tiers + GSQ-RCO?** Thinking Machines trained and released `Inkling-2-Mini` natively with layers `0..19` MoE experts in NVFP4 and layers `20..23` in MXFP8. `NVFP4-Mixed` matches that native grid for 24 GB+ GPUs, while `NVFP4-23` and `NVFP4-All` extend NVFP4 into `L20..23` at minimal KLD cost (`0.00483` / `0.00529`). For 16 GB GPUs that want **deep `q8_0` KV context (106K–262K) AND speculative decoding (135–141 tok/s)**, ISTA-DASLab's GSQ-RCO GGUFs drop model weights to `8.36–10.49 GiB` in VRAM.
+> **Why three NVFP4 tiers + PRISM v3 + GSQ-RCO?** Thinking Machines trained and released `Inkling-2-Mini` natively with layers `0..19` MoE experts in NVFP4 and layers `20..23` in MXFP8. `NVFP4-Mixed` matches that native grid for 24 GB+ GPUs, while `NVFP4-23` and `NVFP4-All` extend NVFP4 into `L20..23` at minimal KLD cost (`0.00483` / `0.00529`). For **12–16 GB GPUs** that want **deep `q8_0` KV context (up to 262K) AND speculative decoding**, **PRISM v3 (`VQ4 + LDLQ`)** overlays drop total GPU weights to `9.58–10.53 GiB` while keeping Q8_0 dense attention/embeddings intact (and optionally offloading cold experts to CPU RAM via `--prism-vram-experts`), and ISTA-DASLab's GSQ-RCO GGUFs offer a single-file 2–3 bit alternative (`8.36–10.49 GiB`).
 
 ---
 
@@ -248,6 +266,21 @@ HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0 \
   --mtp models/mtp.safetensors \
   --mmproj models/mmproj-Inkling-2-Mini-Q8_0.gguf \
   --slots 1 -c 262848 --kv-type q4_1 --sparse-pages 224 \
+  --host 127.0.0.1 --port 4444
+
+# 16 GB GPUs: PRISM v3 All-12b + 262K Q8_0 + DFlash 2 (~15.86 GiB VRAM; Arm B fits in ~14.92 GiB)
+./build/nib serve \
+  -m models/Inkling-2-Mini-NVFP4-All.gguf \
+  --prism-overlay models/Inkling-2-Mini-PRISM-v3-All12b.prism_vq4 \
+  --mtp models/dflash2 \
+  --no-vision --slots 1 -c 262848 --kv-type q8_0 --sparse-pages 224 --ubatch 1024 \
+  --host 127.0.0.1 --port 4444
+
+# 12 GB GPUs: PRISM v3 Arm B (9.58 GiB weights; add --prism-vram-experts 96 for hybrid GPU+CPU)
+./build/nib serve \
+  -m models/Inkling-2-Mini-NVFP4-All.gguf \
+  --prism-overlay models/Inkling-2-Mini-PRISM-v3-ArmB.prism_vq4 \
+  --no-vision --slots 1 -c 65536 --kv-type q4_1 --sparse-pages 224 --cpu-embd \
   --host 127.0.0.1 --port 4444
 
 # 16 GB RDNA4 (RX 9070 XT): GSQ-RCO-IQ3_S + 114K q8_0 KV + DFlash 2 + FP8 WMMA prefill (100% VRAM)
