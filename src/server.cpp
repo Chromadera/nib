@@ -2102,7 +2102,7 @@ private:
     }
 
     void open_activity_db() {
-        const char * db_path = "activity.db";
+        const char * db_path = "nib.db";
         if (sqlite3_open(db_path, &activity_db_) != SQLITE_OK) {
             std::fprintf(stderr, "[serve] warning: could not open activity database '%s': %s\n",
                          db_path, activity_db_ ? sqlite3_errmsg(activity_db_) : "unknown error");
