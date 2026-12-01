@@ -2216,6 +2216,7 @@ table.swap-table tbody tr.activity-detail-row:last-child td { border-bottom: non
     health: null,
     activity: [],
     selectedActivityId: null,
+    lastActivityTableKey: null,
     logs: [],
     outputs: [],
     outputsDir: "outputs/",
@@ -3290,6 +3291,25 @@ table.swap-table tbody tr.activity-detail-row:last-child td { border-bottom: non
 
     const limit = Number($("actRowsSelect").value) || 25;
     const rows = items.slice(-limit).reverse();
+    // Only rebuild the table when its content actually changes. Rebuilding would
+    // destroy the expanded prompt/content <pre> boxes and reset their scroll to
+    // top on every poll (~2s); keeping the DOM untouched preserves scroll position.
+    const tableKey = JSON.stringify({
+      limit,
+      selectedId: state.selectedActivityId,
+      rows: rows.map((r) => [
+        r.id, r.timestamp, r.finish_reason, r.cached_tokens,
+        r.prompt_tokens, r.completion_tokens,
+        (r.prompt_tps || 0).toFixed(2), (r.decode_tps || 0).toFixed(2),
+        (r.prompt_ms || 0).toFixed(1), (r.decode_ms || 0).toFixed(1),
+        (r.mtp_tok_per_round || 0).toFixed(2), r.stream, r.mtp
+      ])
+    });
+    if (tableKey === state.lastActivityTableKey) {
+      renderActivityPerformanceOnly();
+      return;
+    }
+    state.lastActivityTableKey = tableKey;
     $("activityTableBody").innerHTML = rows.length
       ? rows.flatMap((r) => {
           const selected = r.id === state.selectedActivityId;
@@ -3327,6 +3347,18 @@ table.swap-table tbody tr.activity-detail-row:last-child td { border-bottom: non
           return lines;
         }).join("")
       : `<tr><td colspan="11" class="table-empty">No activity recorded</td></tr>`;
+
+    renderActivityPerformanceOnly();
+    return;
+  }
+
+  function renderActivityPerformanceOnly() {
+    const items = state.activity || [];
+    const decodeSpeeds = items.map((x) => x.decode_tps).filter((v) => v > 0);
+    const mtpVals = items.map((x) => x.mtp_tok_per_round).filter((v) => v > 0);
+    const promptSpeeds = items.map((x) => x.prompt_tps).filter((v) => v > 0);
+    const draftMs = items.map((x) => x.mtp_draft_ms).filter((v) => v > 0);
+    const verifyMs = items.map((x) => x.mtp_verify_ms).filter((v) => v > 0);
 
     // Performance averages & charts
     const avgDecode = decodeSpeeds.length ? (decodeSpeeds.reduce((a, b) => a + b, 0) / decodeSpeeds.length) : 0;
