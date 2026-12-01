@@ -3961,22 +3961,25 @@ private:
                         }
                     }
                     if (txt.empty()) continue;
+                    const std::string role = m.get_str("role", "user");
                     if (!original_prompt.empty()) original_prompt += "\n\n";
-                    original_prompt += txt;
+                    original_prompt += role + ": " + txt;
                 }
             }
         } else {
             if (const JsonVal * p = j.get("prompt"); p) {
+                std::string prompt_txt;
                 if (p->is_str()) {
-                    original_prompt = p->str;
+                    prompt_txt = p->str;
                 } else if (p->is_arr()) {
                     for (const auto & el : p->arr) {
                         if (el.is_str()) {
-                            if (!original_prompt.empty()) original_prompt += "\n";
-                            original_prompt += el.str;
+                            if (!prompt_txt.empty()) prompt_txt += "\n";
+                            prompt_txt += el.str;
                         }
                     }
                 }
+                if (!prompt_txt.empty()) original_prompt = "system: " + prompt_txt;
             }
         }
 
