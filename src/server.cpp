@@ -2278,7 +2278,7 @@ private:
         rec.mtp_draft_ms = gr.mtp_draft_ms;
         rec.mtp_verify_ms = gr.mtp_verify_ms;
         rec.prompt = gr.prompt;
-        rec.content = gr.content;
+        rec.content = "[assistant]\n" + gr.content;
         std::lock_guard<std::mutex> tlk(telemetry_mu_);
         total_requests_++;
         total_prompt_tokens_ += (uint64_t)std::max(0, gr.prompt_tokens);
@@ -3994,7 +3994,7 @@ private:
                     if (txt.empty()) continue;
                     const std::string role = m.get_str("role", "user");
                     if (!original_prompt.empty()) original_prompt += "\n\n";
-                    original_prompt += role + ": " + txt;
+                    original_prompt += "[" + role + "]\n" + txt;
                 }
             }
         } else {
@@ -4010,7 +4010,7 @@ private:
                         }
                     }
                 }
-                if (!prompt_txt.empty()) original_prompt = "system: " + prompt_txt;
+                if (!prompt_txt.empty()) original_prompt = "[system]\n" + prompt_txt;
             }
         }
 
