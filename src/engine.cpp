@@ -861,6 +861,37 @@ struct NoCopy {
 };
 } // namespace
 
+void InklingEngine::HostBufFree::operator()(uint8_t * p) const {
+    if (p == nullptr) return;
+    if (pinned) (void)hipHostFree(p);
+    else delete[] p;
+}
+
+static InklingEngine::HostBuf alloc_host_buf(size_t bytes, bool pinned) {
+    if (pinned) {
+        void * p = nullptr;
+        if (hipHostMalloc(&p, bytes, hipHostMallocDefault) == hipSuccess && p != nullptr) {
+            return InklingEngine::HostBuf((uint8_t *)p, InklingEngine::HostBufFree{ true });
+        }
+        (void)hipGetLastError(); // clear the sticky error; fall back to pageable
+    }
+    return InklingEngine::HostBuf(new (std::nothrow) uint8_t[bytes], InklingEngine::HostBufFree{ false });
+}
+
+bool InklingEngine::copy_ring_pageable(const SlotRingState & src, SlotRingState & dst) {
+    if (!src.valid()) return false;
+    dst.clear();
+    dst.data = alloc_host_buf(src.bytes, false);
+    if (!dst.data) return false;
+    std::memcpy(dst.data.get(), src.data.get(), src.bytes);
+    dst.pos = src.pos;
+    dst.swa_cap = src.swa_cap;
+    dst.swa_rows = src.swa_rows;
+    dst.kv_type = src.kv_type;
+    dst.bytes = src.bytes;
+    return true;
+}
+
 size_t InklingEngine::slot_ring_bytes(int32_t pos) const {
     if (pos <= 0) return 0;
     KVCacheSlot views[N_LAYER_SLOTS];
@@ -875,7 +906,7 @@ size_t InklingEngine::slot_snapshot_bytes(int32_t pos) const {
     return walk_slot_global(views, cfg_.kv_type, pos, pos, NoCopy{}) + slot_ring_bytes(pos);
 }
 
-bool InklingEngine::save_slot_ring(int slot, SlotRingState & out) const {
+bool InklingEngine::save_slot_ring(int slot, SlotRingState & out, bool pinned) const {
     if (slot < 0 || slot >= cfg_.n_slots) return false;
     const int32_t pos = slot_pos_[slot];
     if (pos <= 0) return false;
@@ -889,10 +920,11 @@ bool InklingEngine::save_slot_ring(int slot, SlotRingState & out) const {
     }
     const int32_t swa_rows = std::min(pos, cfg_.swa_cap);
     const size_t bytes = slot_ring_bytes(pos);
-    if (!out.data || out.bytes != bytes) {
+    if (!out.data || out.bytes != bytes || out.pinned() != pinned) {
         out.clear();
-        out.data.reset(new (std::nothrow) uint8_t[bytes]);
+        out.data = alloc_host_buf(bytes, pinned);
         if (!out.data) return false;
+        out.bytes = bytes;
     }
     uint8_t * host = out.data.get();
     walk_slot_ring(views, hists, cfg_.kv_type, swa_rows,

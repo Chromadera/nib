@@ -2512,18 +2512,21 @@ private:
             add_log("WARN", "Host cache: snapshot of slot s" + std::to_string(c) + " failed (host OOM?)");
             return;
         }
-        const double ms = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - t0).count();
         e->prologue = slot_mm_prologue_[c];
         e->toks = slot_cached_toks_[c];
         e->total = total;
-        if (with_prompt) {
+        // The checkpoint ring is pinned and stays with the slot for its next prompt;
+        // the entry gets a pageable copy (host-cache RAM is never page-locked).
+        if (with_prompt && InklingEngine::copy_ring_pageable(k.ring, e->snap.prompt_ring)) {
             e->prompt_total = k.ring.pos;
             e->prompt_prologue = std::move(k.mm_prologue);
             e->prompt_toks = std::move(k.toks);
-            e->snap.prompt_ring = std::move(k.ring);
-            clear_slot_checkpoint(c); // its ring now lives in the entry
+            clear_slot_checkpoint(c);
+        } else if (with_prompt) {
+            bytes -= k.ring.bytes;
         }
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
         e->last_used = ++host_cache_lru_seq_;
         host_cache_bytes_ += e->snap.bytes();
         host_cache_.push_back(std::move(e));
@@ -2663,7 +2666,7 @@ private:
         SlotCheckpoint & k = ckpt_[c];
         k.valid = false;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = eng_.save_slot_ring(c, k.ring);
+        const bool ok = eng_.save_slot_ring(c, k.ring, /*pinned=*/true);
         ckpt_save_us_.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
         if (!ok) {
@@ -5207,7 +5210,7 @@ private:
         std::vector<int32_t> toks;
         InklingEngine::SlotRingState ring; // buffer kept across prompts (no realloc / page faults)
     };
-    SlotCheckpoint ckpt_[MAX_CONCURRENT_SLOTS];
+    SlotCheckpoint ckpt_[MAX_CONCURRENT_SLOTS];   // rings are pinned host memory
     SpecDrafter::Checkpoint slot0_ckpt_drafter_;
     bool slot0_ckpt_drafter_valid_ = false;
     std::atomic<uint64_t> ckpt_bytes_pub_{0};

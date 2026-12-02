@@ -875,6 +875,15 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
     auto t0 = clk::now();
     ok0 = ok0 && eng.save_slot_ring(0, snap.prompt_ring);
     const double ring_ms = ms_since(t0);
+    // Same copy into page-locked memory (what the server's prompt-end checkpoints use).
+    double ring_pinned_ms = 0.0;
+    {
+        InklingEngine::SlotRingState pinned_ring;
+        const auto tp = clk::now();
+        ok0 = ok0 && eng.save_slot_ring(0, pinned_ring, /*pinned=*/true);
+        ring_pinned_ms = ms_since(tp);
+        if (ok0 && !pinned_ring.pinned()) std::printf("[selftest] slot snapshot: hipHostMalloc failed, pinned ring fell back to pageable\n");
+    }
     ok0 = ok0 && prefill(0, tail);
     InklingEngine::SlotRingState pring = std::move(snap.prompt_ring);
     t0 = clk::now();
@@ -886,9 +895,10 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
         return 1;
     }
     snap.prompt_ring = std::move(pring);
-    std::printf("[selftest] slot snapshot: %d+%d tok, snapshot %.1f MiB in %.1f ms, prompt-end ring %.1f MiB in %.1f ms\n",
+    std::printf("[selftest] slot snapshot: %d+%d tok, snapshot %.1f MiB in %.1f ms, prompt-end ring %.1f MiB in "
+                "%.1f ms pageable / %.1f ms pinned\n",
                 L, G, (double)(snap.bytes() - snap.prompt_ring.bytes) / (1024.0 * 1024.0), save_ms,
-                (double)snap.prompt_ring.bytes / (1024.0 * 1024.0), ring_ms);
+                (double)snap.prompt_ring.bytes / (1024.0 * 1024.0), ring_ms, ring_pinned_ms);
 
     // Runs cold(ref) twice, then `restore` (which must leave the slot at ref.size()),
     // and compares the next n_dec greedy steps.
@@ -896,11 +906,17 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
                         const std::function<bool()> & restore) {
         std::vector<float> ref_a, ref_b, got;
         std::vector<int32_t> seq_a, seq_b, seq_got;
+        // Prefill the reference with the same ubatch boundaries as the restored state
+        // (prompt, then tail): different chunking changes the numerics slightly.
+        auto pref = [&]() {
+            return (ref.size() == full.size()) ? (prefill(slot, prompt) && prefill(slot, tail))
+                                               : prefill(slot, ref);
+        };
         bool ok = true;
         eng.reset_slot(slot, 1);
-        ok = ok && prefill(slot, ref) && decode_seq(slot, ref_a, seq_a);
+        ok = ok && pref() && decode_seq(slot, ref_a, seq_a);
         eng.reset_slot(slot, 1);
-        ok = ok && prefill(slot, ref) && decode_seq(slot, ref_b, seq_b);
+        ok = ok && pref() && decode_seq(slot, ref_b, seq_b);
         const auto tr = clk::now();
         ok = ok && restore();
         const double rest_ms = ms_since(tr);
@@ -927,7 +943,7 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
         failures += run_case("rewind", slot, prompt, [&]() {
             InklingEngine::SlotRingState r;
             eng.reset_slot(slot, 1);
-            return prefill(slot, prompt) && eng.save_slot_ring(slot, r) && prefill(slot, tail) &&
+            return prefill(slot, prompt) && eng.save_slot_ring(slot, r, /*pinned=*/true) && prefill(slot, tail) &&
                    eng.rewind_slot_to_ring(slot, r);
         });
         failures += run_case("at-prompt", slot, prompt, [&]() {

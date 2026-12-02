@@ -232,20 +232,32 @@ public:
     // rewritten while the slot keeps decoding past `pos`, so this is all that is
     // needed to rewind the slot to `pos` in place (prompt-end checkpoint), or to
     // rebuild the slot at `pos` from a host snapshot's Global rows.
+    // Host buffer that is either pageable (new[]) or pinned (hipHostMalloc).
+    struct HostBufFree {
+        bool pinned = false;
+        void operator()(uint8_t * p) const;
+    };
+    using HostBuf = std::unique_ptr<uint8_t[], HostBufFree>;
     struct SlotRingState {
         int32_t pos      = 0;
         int32_t swa_cap  = 0;
         int32_t swa_rows = 0;
         KVType  kv_type  = KV_Q8_0;
         size_t  bytes    = 0;
-        std::unique_ptr<uint8_t[]> data; // default-initialised
+        HostBuf data;                    // default-initialised
         bool valid() const { return data != nullptr && pos > 0; }
+        bool pinned() const { return data != nullptr && data.get_deleter().pinned; }
         void clear() { data.reset(); bytes = 0; pos = 0; swa_rows = 0; }
     };
     size_t slot_ring_bytes(int32_t pos) const;
     // Copies slot `slot`'s SWA rings + short-conv histories at its current position.
-    // Reuses out.data when the size matches (no per-prompt reallocation).
-    bool save_slot_ring(int slot, SlotRingState & out) const;
+    // Reuses out.data when size and kind match (no per-prompt reallocation).  With
+    // `pinned`, the buffer is page-locked host memory (DMA straight from VRAM, ~3-4x
+    // faster than pageable); falls back to pageable if pinning fails.
+    bool save_slot_ring(int slot, SlotRingState & out, bool pinned = false) const;
+    // Pageable copy of `src` (CPU memcpy), e.g. to move a pinned checkpoint into a
+    // long-lived host-cache entry without keeping that memory page-locked.
+    static bool copy_ring_pageable(const SlotRingState & src, SlotRingState & dst);
     // In-place rewind of `slot` from slot_pos(slot) >= r.pos back to r.pos: clears
     // Global k_pos [r.pos, old), recomputes the partial Quest boundary page (if
     // sparse_pages > 0) and uploads the SWA rings + short-conv histories.
