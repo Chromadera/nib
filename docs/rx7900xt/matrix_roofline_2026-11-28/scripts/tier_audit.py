@@ -5,10 +5,11 @@
 answers the different question "which template instantiation ran, how many times, with how
 many registers". That is the only way to see a launch-config change take effect in the engine
 (a tier swap shows up as a different `<TM, WM, WN, GOUT>` on the same dispatch count), and the
-VGPR column is what makes occupancy changes visible: RDNA3 gives each SIMD 16,384 registers,
-a wave32 costs `32 * VGPR`, and a 256-thread workgroup is 8 waves, so the blocks/CU ceiling is
+VGPR column is what makes occupancy changes visible: RDNA3 has 2 SIMD32 units per CU with
+1,536 VGPRs per SIMD32 (24-VGPR wave32 allocation granularity, max 16 waves/SIMD) and 64 KiB LDS
+per CU, so for a 256-thread (8-wave) workgroup the blocks/CU ceiling is
 
-    floor(4 * floor(16384 / (32*VGPR)) / 8)        (also capped by LDS: 64 KiB / LDS_Block_Size)
+    floor(2 * min(16, floor(1536 / alloc_vgpr)) / 8)   (also capped by LDS: 64 KiB / LDS_Block_Size)
 
 Usage:  tier_audit.py <trace dir or csv> [...]        # one line per (kernel, tier, LDS, VGPR)
 """
@@ -22,8 +23,12 @@ TIER = re.compile(r"::([a-z0-9_]*_wmma[a-z0-9_]*_kernel)<\s*([^>]*)>")
 
 
 def blocks_per_cu(vgpr, lds, threads):
-    waves = 4 * (16384 // (32 * max(vgpr, 1))) if vgpr else 0
-    by_reg = waves // max(threads // 32, 1)
+    if vgpr <= 0:
+        return 0
+    # RDNA3: 2 SIMD32s/CU, 1536 VGPRs/SIMD32, 24-VGPR wave32 granularity (capped at 256), max 16 waves/SIMD.
+    alloc_vgpr = min(256, ((vgpr + 23) // 24) * 24)
+    waves_per_cu = 2 * min(16, 1536 // alloc_vgpr)
+    by_reg = waves_per_cu // max(threads // 32, 1)
     by_lds = (65536 // lds) if lds else 99
     return min(by_reg, by_lds)
 

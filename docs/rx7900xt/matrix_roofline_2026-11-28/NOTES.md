@@ -123,7 +123,7 @@ NVFP4-23 (the deployed model):
 | `moe_nvfp4_ship_fused192_kernel` | 46.6 | 2.0 | 5.69 | 46.7 | 2.2 | 5.70 |
 | `r_prep_reltable_prefill_kernel` | 44.5 | 1.9 | 5.43 | 38.4 | 1.8 | 4.69 |
 | `moe_combine_sconv_kernel` | 38.3 | 1.7 | 4.67 | 54.2 | 2.6 | 6.62 |
-| `__amd_rocclr_fillBufferUnAligned` | 25.8 | 1.1 | 3.57 | 30.5 | 1.4 | 3.72 |
+| `__amd_rocclr_fillBufferUnAligned` | 25.8 | 1.1 | 3.15 | 30.5 | 1.4 | 3.72 |
 | **total GPU kernel time** | **2289.1** | 100 | | **2120.8** | 100 | |
 | dispatches | 22,889 | | | 14,993 | | |
 | WMMA-class share | 79.7% | | | 79.5% | | |
@@ -165,14 +165,16 @@ Readings:
   |---|---|---|---|---|
   | MoE gate_up, 816 disp (768 in the M=512 chunks + 48 tail) | `<TM=64, WM=4, WN=2, GOUT=64>` | 24,576 | 128 | 2 |
   | MoE down, 816 disp | `<64, 4, 2, 128>` | 24,576 | 128 | 2 |
-  | MoE tail chunk, 48 + 48 disp | `<32, 2, 4, *>` | 20,480 | 104 | 2 |
+  | MoE tail chunk, 48 + 48 disp | `<32, 2, 4, *>` | 20,480 | 104 | 3 |
   | dense Q8, N=2304 group, 768 disp | `<64, 128, 4, 2>` | 24,576 | 128 | 2 |
   | dense Q8, N=8704 group, 320 disp + QKV3 448 disp | `<64, 128, 4, 2>` | 24,576 | 128 | 2 |
-  | IQ MoE gate_up 816 disp + IQ MoE down 816 disp | `<Q, 64, 4, 2>` | 24,576 | 128-144 | 1-2 |
+  | IQ MoE gate_up 816 disp + IQ MoE down 816 disp | `<Q, 64, 4, 2>` | 24,576 | 128-144 | 2 |
 
-  RDNA3 gives a SIMD 16,384 registers, a wave32 costs `32 x VGPR`, a 256-thread workgroup is 8
-  waves, so the ceiling is `min(4*floor(16384/(32*VGPR))/8, 65536/LDS)` - the formula
-  `tier_audit.py` prints.
+  RDNA3 has 2 SIMD32 units per CU with 1,536 VGPRs per SIMD32 (24-VGPR wave32 allocation
+  granularity, max 16 waves/SIMD) and 64 KiB LDS per CU, so for a 256-thread (8-wave) workgroup
+  the ceiling is `min(2*min(16, floor(1536/alloc_vgpr))/8, floor(65536/LDS))` - the formula
+  `tier_audit.py` prints (note: `raw/trace_tiers.txt` was captured before fixing `tier_audit.py`
+  from 512 to 1,536 VGPRs/SIMD).
 
 ## 4. The change: rationale, mechanism, expected benefit
 
@@ -189,7 +191,7 @@ change with no math change.
 
 1. `launch_moe_dispatch` (`M > 256` tier): `MoeCfg<64, 4, 2, 64, 4, 2, 128>` ->
    `MoeCfg<64, 2, 4, 64, 2, 4, 128>` - warp grid 4x2 -> 2x4, so the per-warp fragment grid goes
-   **(1,4) -> (2,2)** for gate_up and (2,2) -> (4,2) for down. Fragment LDS reads per WMMA drop
+   **(1,4) -> (2,2)** for both gate_up and down. Fragment LDS reads per WMMA drop
    **2.94 -> 2.44** (gate_up: 128 reads instead of 160 over the same 64 WMMA sites) and
    **3.08 -> 2.75** (down: 96 instead of 120). TM/GOUT and the 24,576 B LDS footprint are unchanged;
    static VGPR goes 106 -> 115 (gate_up) and 102 -> 110 (down), and the runtime dispatch records
@@ -199,10 +201,10 @@ change with no math change.
    `launch_dense_cfg<128, 128, 4, 2>`, the 8-warp `128x128` tile (2.25 fragment loads per WMMA)
    that was already dispatched for `M > 512 && n_blocks >= 2*target`. This extends it one `M` band
    lower (`256 < M <= 512`) and to GEMMs whose block count sits between `target` and `2*target`.
-   Same tier added in `launch_soa_q8_gemm_wmma_qkv3` (`:1310`): the fused QKV3 GEMM went straight
-   from a `64x128` tile (3.50 loads per WMMA) to the 16-warp `128x128` form, so a
-   `256 < M <= 512` micro-batch ran QKV on the dense tile while every other projection of the same
-   micro-batch ran the 8-warp one.
+   Same tier added in `launch_soa_q8_gemm_wmma_qkv3` (`:1310`): previously the fused QKV3 GEMM
+   only took the 8-warp `(4x2)` `128x128` tile at `M > 512 && n_blocks >= 2*target` (falling back
+   to `64x128` at 3.50 loads per WMMA for `256 < M <= 512`), so adding the `M > 256 && n_blocks >=
+   target` tier aligns QKV3 with `launch_soa_q8_gemm_wmma`.
 3. Fragment-loop scheduling: 4 of the 5 `__builtin_amdgcn_sched_barrier(0)` sites in the file go
    away - two in `TileGemm::compute()` and two in `TileGemmMoe::compute()`, one at the top of each
    fragment k-loop and one at each B-fragment load (`:391,:399,:506,:514`). The site that stays is
@@ -212,7 +214,8 @@ change with no math change.
    **5.0 / 6.9 / 6.0%** on three fragment shapes (section 2).
 
 **Expected benefit from the static numbers**: the MoE tiers move 30.8% + 15.5% of prefill GPU time
-onto a point on the density curve that measures ~7% faster (1,4) -> (2,4); QKV3 moves 6.5% of
+onto a point on the density curve that measures +5.2% faster `(1,4) -> (2,2)` (1,280 -> 1,024 B/WMMA)
+while dense/QKV3 moves `(1,4) -> (2,4)` (1,280 -> 768 B/WMMA, +10.9% with barrier); QKV3 moves 6.5% of
 runtime from 3.50 to 2.25 loads per WMMA; the barrier removal applies to every tier built on those
 two `compute()` bodies. Call it single-digit percent on prefill, nothing on decode.
 
@@ -224,14 +227,15 @@ from `<64,128,4,2>` to `<128,128,4,2>`, while the 768-dispatch N=2304 dense grou
 ubatch 1024 it is the other way round: QKV3 is already on the wide tile on both sides, and the
 384-dispatch N=2304 dense group is the one that switches.
 
-**Two costs, both recorded because they are invisible in the source.** The new dense tier allocates
-**192 VGPR at 32,768 B dynamic LDS = 1 block/CU**, where the `64x128` tier it replaces ran 128 VGPR
-at 2 blocks/CU; it still wins (QKV3 -3.6% in the trace), so fragment density beats occupancy at
-this shape, but that is why the dense gain is smaller than the MoE gain and a warning against
-re-tuning the tier by pushing registers up again. And the `TM=32` MoE instantiation, which the
-change never edits, goes **104 -> 160-168 VGPR / 2 -> 1 block-per-CU** as a side effect of the
-barrier removal; those are 96 of 1,632 MoE dispatches (the tail chunk) and the smallest chunk in the
-run.
+**Two register-pressure costs, both recorded because they are invisible in the source.** The new
+`128x128` dense tier allocates **192 VGPR at 32,768 B LDS**. With RDNA3's 1,536 VGPRs/SIMD (2
+SIMD32s/CU), 192 VGPR still fits **2 blocks/CU** (8 waves/SIMD = 16 waves/CU, matching the 32 KiB
+LDS ceiling of 2 blocks/CU — `raw/trace_tiers.txt` understated this as 1 block/CU using the old
+512-VGPR/SIMD formula), but it sits directly on the 192-VGPR boundary with zero register headroom
+before dropping to 1 block/CU at the next 24-VGPR step (216 VGPR). And the `TM=32` MoE
+instantiation, which the change never edits, goes **104 -> 160-168 VGPR / 3 -> 2 blocks/CU** on
+clang 24 as a side effect of the barrier removal; those are 96 of 1,632 MoE dispatches (the tail
+chunk) and the smallest chunk in the run.
 
 One evidential caveat on item 3: `sched_barrier` is a MachineScheduler hint, not an instruction. The
 disassembly of both trees contains zero `sched_barrier` lines (the `sbar` column of `dsr_audit.py`
@@ -261,7 +265,7 @@ binaries have the same sha256 in both quant runs, and the b3 binary is byte-iden
 `build/nib` that the gate runs in section 6.5 were built from.
 
 `UBATCHES` and `RUN_STAGES` narrow the ladder, but the CLI rejects `--ubatch` outside {512, 1024}
-(section 8), so the `M <= 256` band is only reachable as a prefill tail chunk. Read every stage per
+(section 7), so the `M <= 256` band is only reachable as a prefill tail chunk. Read every stage per
 ubatch **and** per quant: a tier keyed on `256 < M <= 512` is inert at ubatch 1024 with a deep
 prompt, and on an IQ checkpoint the NVFP4 MoE tiers never run at all. Scratch goes on disk
 (`TMPDIR` defaults to `$SCRATCH/tmp`) and each invocation waits for `MemAvailable >= 12 GiB`
@@ -285,7 +289,7 @@ python3 scripts/agg_bench_ab.py <work>/engine_staged.txt     # section 6 tables
 scripts/trace_ab.sh                                          # rocprofv3 A/B trace, one ubatch
 python3 scripts/agg_trace_ab.py base.csv patched.csv 8192    # section 6.3 kernel deltas
 python3 scripts/dsr_audit.py build/kernels_wmma.o build/kernels_moe_iq.o   # loads per WMMA, per tier
-scripts/sku_audit.sh src/kernels_wmma_prefill.hip            # per-target code objects, section 9
+scripts/sku_audit.sh src/kernels_wmma_prefill.hip            # per-target code objects, section 8
 SCRATCH=<work> MODEL=<model> scripts/final_checks.sh         # build + gates on the shipped tree
 SCRUB_LOCAL=<host-rules file> scripts/scrub.sh <files…>      # scrub + personal-info gate
 ```
@@ -343,7 +347,7 @@ again nothing.
 * **The gain is a band effect, not a global one.** At ubatch 1024 with a deep prompt every chunk is
   M=1024: MoE runs the 8-warp `128x4x2` tier on both sides, so the grid rebalance is inert by
   construction, and the dense half of the change costs rather than wins there - the 384-dispatch
-  N=2304 group switches to the 1-block/CU wide tile and `dense_q8_wmma_kernel` measures **+1.4%**.
+  N=2304 group switches to the `128x128` wide tile (192 VGPR / 32 KiB LDS, 2 blocks/CU) and `dense_q8_wmma_kernel` measures **+1.4%**.
   So b0 -> b1 is +0.01..+0.18% on the deep-prompt ub1024 rows and the ladder collapses to the
   barrier removal (+0.85..+1.01%), giving +0.82..+1.21% cumulative. The one ub1024 row that beats
   ub512 (pp512, +4.17%) is a 512-token prompt: one chunk of M=512, so both rebalanced tiers are
@@ -405,7 +409,7 @@ ladder above are the confirmation that this change does not disturb it.
 `MoeCfg<64, 2, 4, 64, 2, 4, 128>` is a local optimum on this knob: pushing fragment density *down*
 (BN=128) hurts as much as pushing it *up*. What the 64x64 gate_up tile buys is 64 WMMA tiles per
 block (amortised B reload and per-tile bookkeeping) at 24 KiB LDS, i.e. 2 blocks = 16 wavefronts
-per SGPR; both alternatives cut either tiles per block or blocks per expert. The padding argument is
+per CU; both alternatives cut either tiles per block or blocks per expert. The padding argument is
 weaker than it looks: with ~32 rows per expert a TM=64 tile is already one tile per expert, so
 TM=32 removes no padding at all.
 
@@ -437,18 +441,19 @@ Register/LDS allocation on the file the change touches, per target (`scripts/sku
 * `hipcc -x hip --offload-arch=<gfx1100|1101|1102|1103|1200|1201> -fsyntax-only
   src/kernels_wmma_prefill.hip` is clean on all six targets.
 * The 32 KiB block size the new tiers use is inside the 64 KiB workgroup-LDS limit both gfx1100 and
-  gfx1201 accept (probed by compiling a workgroup with 65,537 B of static LDS), so no part drops
-  below the 1 block/CU the trace already reports for those tiers.
-* Whole-build audit clean on both sides: 22 objects, 0 spills, 0 private segment, 0 stubs. The IQ
-  MoE object is identical between the two: 59 kernels, maxVGPR 189, maxLDS 36,928 B
-  (`raw/sku_audit_iq_{base,patch}.txt`).
+  gfx1201 accept (probed by compiling a workgroup with 65,537 B of static LDS), keeping both 32 KiB
+  tiers at 2 blocks/CU within the 64 KiB/CU LDS budget.
+* Whole-build audit clean on both sides (HIP 7.17 / clang 24): 22 objects, 0 spills, 0 private
+  segment, 0 stubs. The IQ MoE object is identical between the two: 59 kernels, maxVGPR 189,
+  maxLDS 36,928 B (`raw/sku_audit_iq_{base,patch}.txt`).
+* **ROCm 7.2.4 / AMD clang 22 compatibility note:** The original `raw/sku_audit_*` and `raw/spill_audit_*` logs above were captured on pre-release HIP 7.17 / AMD clang 24 (6 targets, excluding RDNA3.5). On shipping ROCm 7.2.4 / AMD clang 22, dropping the fragment-loop `sched_barrier(0)` calls together with the per-row `if (FM == 1 || live[i])` branch in `TileGemmMoe::compute()` caused `moe_gate_up_wmma_kernel<64,2,4,64,FmtNVFP4>` to hit 256 VGPR with 11-14 VGPR spills across all 8 targets (`gfx1100..gfx1201`). Guarding the four fragment-loop `sched_barrier(0)` removals behind `__clang_major__ >= 24` and omitting the redundant per-row `live[i]` branch for `BM <= 64` (`if (FM == 1 || BM <= 64 || live[i])`) restores 0 SGPR spills, 0 VGPR spills, 0 private segment, and 0 stubs in `kernels_wmma.o` across all 8 targets (`gfx1100;gfx1101;gfx1102;gfx1103;gfx1150;gfx1151;gfx1200;gfx1201`) on ROCm 7.2.4 (maxVGPR 191 on RDNA3/3.5, 177 on RDNA4; `moe_gate_up<64,2,4,64,FmtNVFP4>` 117 VGPR on `gfx1100`, 98 VGPR on `gfx1200`).
 
 ## 9. Headroom left on RDNA3
 
 1. **The IQ MoE GEMM path, which this change does not touch.** On the IQ3_S checkpoint
    `iq_moe_gate_up` + `iq_moe_down` are **47.0%** of ub512 prefill GPU time over 1,632 dispatches,
    and `tier_audit.py` shows them running `<Q, TM=64, WM=4, WN=2, …>` - the exact (1,4) shape this
-   change fixed on the NVFP4 side - at 24,576 B LDS, 128-144 VGPR, 1-2 blocks/CU.
+   change fixed on the NVFP4 side - at 24,576 B LDS, 128-144 VGPR, 2 blocks/CU.
    `kernels_moe_iq.hip` carries **4 `sched_barrier(0)` sites** (`:1199,1207,1248,1270`) in the same
    fragment k-loop pattern, and `dsr_audit` puts their fragment density at **3.06 / 3.34** LDS reads
    per WMMA - *worse* than the NVFP4 MoE tiers were (2.94 / 3.08) - across 33 WMMA instantiations
@@ -468,8 +473,10 @@ Register/LDS allocation on the file the change touches, per target (`scripts/sku
    over 1,608 memsets, `fa_decode_combine` 1.0%. On IQ: `compute_iq_expert_amax` 2.4%,
    `moe_iq_down_wsum` 2.0%, `moe_iq_gate_up_situ` 1.6%, `repack_iq_blocks` 1.4%. Highest
    certainty-of-gain per unit of risk after (1).
-3. **`128x128`-class dense/QKV3 tiles are register-limited, not LDS-limited.** That tier runs 1
-   block/CU at 190-192 VGPR. Any further gain there has to come from fewer live fragments (split-K,
+3. **`128x128`-class dense/QKV3 tiles sit at the 2-blocks/CU register and LDS ceiling.** At
+   190-192 VGPR (8 waves/SIMD = 16 waves/CU on RDNA3's 1,536 VGPRs/SIMD) and 32,768 B LDS, both
+   resources cap the tier at 2 blocks/CU with zero VGPR headroom (the next 24-VGPR allocation step
+   drops to 1 block/CU). Any further gain there has to come from fewer live fragments (split-K,
    staging accumulators through LDS in the epilogue), not a wider warp grid.
 4. **Decouple the FA chunk size from `--ubatch`.** Still the only stage that regresses with bigger
    micro-batches (+23% us/tok on both quants), but far less urgent now that ubatch 1024 is +9.5%
@@ -485,7 +492,7 @@ Register/LDS allocation on the file the change touches, per target (`scripts/sku
    instruction-count problem that dominates here largely disappears there. Work on
    `kernels_wmma_fp8_rdna4.hip` should target those mnemonics instead of extending this tiling.
 
-What is **not** headroom: register pressure, not LDS, caps the `128x128`-class tiers at 1 block/CU;
+What is **not** headroom: the `128x128`-class tiers sit at the 192-VGPR / 32 KiB LDS 2-blocks/CU ceiling (no register headroom for wider tiles without dropping to 1 block/CU);
 the barrier removal already spends registers on the `TM=32` gate_up instantiation (84 -> 164 VGPR
 with its 96 LDS reads per 32 WMMAs unchanged), which matters only if an `M <= 256` path ever becomes
 hot again (section 7: this CLI cannot select one today); decode-side barriers are closed (0.0%,
@@ -509,7 +516,7 @@ twice); and the `TM=32`/`GOUT=128`/`TM=96` MoE perturbations are all measured wo
   115-121 / 85-88 tok/s pass spread). Kernel time at pp8192/ub512: MoE gate_up -6.2%, down -5.1%,
   QKV3 -3.6%, total -2.7%.
 * **Risk profile**: output bit-identical on three checkpoints, 9/9 kernel suites, 0 spills / 0
-  stubs on all six RDNA targets, one dense tier and one MoE tier now at 1 block/CU (section 4) -
+  stubs on all six RDNA targets on clang 24 (and all eight `gfx1100..gfx1201` targets on ROCm 7.2.4 / clang 22 with the clang < 24 compatibility guard), `128x128` dense/QKV3 at the 192-VGPR 2-blocks/CU boundary and the `TM=32` MoE tail tier moving 3 -> 2 blocks/CU on clang 24 (section 4) -
   paid by kernels that are not the bottleneck at the shipped `--ubatch`.
 * **Highest-value follow-up**: the same two levers on `IqMoeCfg<64,4,2,…>`, 47% of IQ-checkpoint
   prefill and untouched here (section 9.1).
