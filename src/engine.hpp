@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -239,6 +240,30 @@ public:
     };
     bool save_slot0_checkpoint(Slot0Checkpoint & out) const;
     bool restore_slot0_checkpoint(const Slot0Checkpoint & ckpt);
+
+    // Full host-RAM snapshot of ONE slot's sequence state at slot_pos(slot):
+    //   - Global KV rows [0, pos) of the 8 Global layer slots (k_qs, k_d, v_qs, v_d, k_pos)
+    //   - SWA ring rows [0, min(pos, swa_cap)) of the 40 SWA layer slots (ring index = pos % swa_cap)
+    //   - the 48 short-conv histories
+    // Unlike Slot0Checkpoint it does not depend on anything staying resident in VRAM,
+    // so it survives the slot being reused by another conversation and can be restored
+    // into ANY slot (Global KV / k_pos are slot-local; the Quest page metadata is
+    // recomputed for the destination slot on restore).  Used by the server's
+    // host-RAM prompt cache (--cache-ram).
+    struct SlotSnapshot {
+        int32_t pos      = 0;
+        int32_t swa_cap  = 0;
+        int32_t swa_rows = 0;
+        KVType  kv_type  = KV_Q8_0;
+        size_t  bytes    = 0;
+        std::unique_ptr<uint8_t[]> data; // default-initialised (no zero-fill of multi-GiB blobs)
+    };
+    // Host bytes a snapshot of a `pos`-token sequence takes with this engine's config.
+    size_t slot_snapshot_bytes(int32_t pos) const;
+    bool save_slot_snapshot(int slot, SlotSnapshot & out) const;
+    // Resets `slot` to `span` segments and loads `snap` into it.  Fails (leaving the
+    // slot reset) if the snapshot does not match the KV config or does not fit the span.
+    bool restore_slot_snapshot(int slot, int span, const SlotSnapshot & snap);
 
     // ========================================================================
     // Step 8A: DSpark MTP speculative decoding support

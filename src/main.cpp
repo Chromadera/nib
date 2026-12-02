@@ -127,6 +127,7 @@ static void print_usage(const char * argv0) {
         "  vision   -m <gguf> --mmproj <mmproj.gguf> --image <img.png> [--prompt <text>] [-c 262144] [-d 0] [-n 256] [--kv-type q8_0|q4_1|q4_0] [--sparse-pages 0|112|192|224] [--sparse-meta q8|q4] [--bench-vision 5] [--dump-embeds <path>] [--no-graph]\n"
         "  serve    -m <gguf> [--host 127.0.0.1] [--port 4444] [--model-name inkling-2-mini] [--slots 4] [-c 262848] [--strict-slot-ctx] [--max-slot-ctx N] [--kv-type q8_0|q4_1|q4_0] [--sparse-pages 0|112|192|224] [--sparse-meta q8|q4]\n"
         "           [--default-temp 1.0] [--default-top-p 1.0] [--default-top-k 0] [--default-min-p 0.0] [--mtp models/mtp.safetensors] [--spec-threshold 0.8] [--draft-ctx 8192] [--mmproj <mmproj.gguf> | --no-vision] [--no-graph]\n"
+        "           [--cache-ram <MiB>] [--cache-ram-min-tokens 512]\n"
         "  selftest -m <gguf> [--kv-type q8_0|q4_1|q4_0] [--sparse-pages 0|112|192|224] [--sparse-meta q8|q4] [--mtp models/mtp.safetensors] [--bench-mtp] [--cpu-embd] [--fp8-prefill]\n"
         "  --version  Print Nib version and target GPU architecture\n"
         "VRAM options (bench / gen / vision / serve):\n"
@@ -134,6 +135,12 @@ static void print_usage(const char * argv0) {
         "                               (off by default; on < 22 GiB GPUs it is auto-enabled with --mtp + vision;\n"
         "                               selftest / ppl / oracle honour it only when given explicitly)\n"
         "  --vision-keep-scratch        keep the ViT workspace resident between images (default: freed after each encode)\n"
+        "Host-RAM prompt cache (serve):\n"
+        "  --cache-ram <MiB>            keep evicted conversations' KV state in host RAM (default 0 = off): when a\n"
+        "                               slot's cached prefix is about to be overwritten it is copied to RAM, and a\n"
+        "                               later request continuing it restores the KV instead of re-prefilling\n"
+        "                               (~17 KiB/token q8_0 / ~10 KiB q4_1, plus up to ~131 MiB SWA/short-conv state)\n"
+        "  --cache-ram-min-tokens <N>   smallest prefix worth offloading / restoring (default 512)\n"
         "  On GPUs with < 22 GiB VRAM, an unset --kv-type defaults to q4_1 and an unset -c is capped to keep\n"
         "  >= 768 MiB (>= ~1 GiB with vision) VRAM free; explicit flags are always respected.\n"
         "FP8 prefill & ubatch (every mode):\n"
@@ -798,6 +805,100 @@ int run_selftest_fp8_prefill(InklingEngine & eng, int32_t min_m) {
                 "cos_sim=%.7f | non-finite=%d -> %s\n",
                 M, min_m, a16, a8, max_diff, cos_sim, nonfinite, pass ? "PASS" : "FAIL");
     return pass ? 0 : 1;
+}
+
+// Host-RAM prompt cache gate: a slot snapshot restored into a dirty slot must continue
+// exactly like a cold prefill of the same prompt on that slot.  The prompt is longer than
+// the SWA ring when the slot allows it (exercises ring wrap), and the reference cold run is
+// repeated once as a determinism control: the restored run may not drift more than two
+// cold runs drift from each other (0 on a deterministic build).  Covers slot 0 -> slot 0
+// and, with --slots >= 2, slot 0 -> last slot (cross-slot restore).
+int run_selftest_slot_snapshot(InklingEngine & eng) {
+    const int n_slots = eng.num_slots();
+    const int dst = n_slots - 1;
+    eng.reset_state();
+    const int lim = std::min(eng.slot_ctx_limit(0, 1), eng.slot_ctx_limit(dst, 1));
+    const int L = std::min(1800, lim - 64);
+    if (L < 64) {
+        std::printf("[selftest] slot snapshot gate: SKIP (slot context %d too small)\n", lim);
+        return 0;
+    }
+    uint32_t lcg = 0x9e3779b9u;
+    auto next_tok = [&]() { lcg = lcg * 1664525u + 1013904223u; return (int32_t)(1000 + (lcg >> 8) % 150000); };
+    std::vector<int32_t> prompt((size_t)L), junk((size_t)(L / 2));
+    for (auto & t : prompt) t = next_tok();
+    for (auto & t : junk) t = next_tok();
+    const int n_dec = 8;
+    const int32_t probe = 77;
+
+    auto prefill = [&](int slot, const std::vector<int32_t> & toks) {
+        for (size_t off = 0; off < toks.size();) {
+            const int n = (int)std::min<size_t>((size_t)eng.prefill_ubatch(), toks.size() - off);
+            if (!eng.prefill_slot_chunk(slot, toks.data() + off, n, false)) return false;
+            off += (size_t)n;
+        }
+        return true;
+    };
+    auto decode_seq = [&](int slot, std::vector<float> & first, std::vector<int32_t> & seq) {
+        seq.clear();
+        int32_t tok = probe;
+        for (int i = 0; i < n_dec; ++i) {
+            tok = eng.decode_slot_single(slot, tok, i == 0 ? &first : nullptr);
+            seq.push_back(tok);
+            if (tok < 0) return false;
+        }
+        return true;
+    };
+    auto max_diff = [](const std::vector<float> & a, const std::vector<float> & b) {
+        double m = 0.0;
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i) m = std::max(m, std::fabs((double)a[i] - (double)b[i]));
+        return (a.size() == b.size()) ? m : 1e30;
+    };
+
+    // Snapshot of `prompt` taken on slot 0.
+    InklingEngine::SlotSnapshot snap;
+    eng.reset_slot(0, 1);
+    if (!prefill(0, prompt)) {
+        std::printf("[selftest] slot snapshot gate: FAIL (prefill failed)\n");
+        return 1;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    const bool saved = eng.save_slot_snapshot(0, snap);
+    const double save_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (!saved || snap.bytes != eng.slot_snapshot_bytes(L)) {
+        std::printf("[selftest] slot snapshot gate: FAIL (save_slot_snapshot)\n");
+        return 1;
+    }
+
+    int failures = 0;
+    std::vector<int> targets = { 0 };
+    if (dst != 0) targets.push_back(dst);
+    for (int slot : targets) {
+        std::vector<float> ref_a, ref_b, got;
+        std::vector<int32_t> seq_a, seq_b, seq_got;
+        bool ok = true;
+        eng.reset_slot(slot, 1);
+        ok = ok && prefill(slot, prompt) && decode_seq(slot, ref_a, seq_a);
+        eng.reset_slot(slot, 1);
+        ok = ok && prefill(slot, prompt) && decode_seq(slot, ref_b, seq_b);
+        eng.reset_slot(slot, 1);
+        ok = ok && prefill(slot, junk);   // dirty the slot before restoring over it
+        t0 = std::chrono::steady_clock::now();
+        const bool restored = ok && eng.restore_slot_snapshot(slot, 1, snap);
+        const double rest_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ok = restored && eng.slot_pos(slot) == L && decode_seq(slot, got, seq_got);
+        const double noise = ok ? max_diff(ref_a, ref_b) : 0.0;
+        const double diff  = ok ? max_diff(ref_a, got) : 0.0;
+        const bool pass = ok && seq_got == seq_a && diff <= noise;
+        std::printf("[SELFTEST] Slot snapshot s0 -> s%d (%d tok, %.1f MiB, save %.1f ms, restore %.1f ms): "
+                    "%d-step greedy %s | max_diff=%.3g (cold-vs-cold %.3g)%s -> %s\n",
+                    slot, L, (double)snap.bytes / (1024.0 * 1024.0), save_ms, rest_ms, n_dec,
+                    (ok && seq_got == seq_a) ? "match" : "MISMATCH", diff, noise,
+                    (ok && diff == 0.0) ? " bit-exact" : "", pass ? "PASS" : "FAIL");
+        if (!pass) ++failures;
+    }
+    eng.reset_state();
+    return failures;
 }
 
 SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float threshold, bool bench,
@@ -1671,6 +1772,8 @@ int main(int argc, char ** argv) {
     bool no_vision = false;
     bool serve_strict_slot_ctx = false;
     int32_t serve_max_slot_ctx = 0;
+    long long serve_cache_ram_mib = 0;
+    int serve_cache_ram_min_tokens = 512;
     float serve_default_temp = 1.0f;
     float serve_default_top_p = 1.0f;
     float serve_default_min_p = 0.0f;
@@ -1894,6 +1997,16 @@ int main(int argc, char ** argv) {
         }
         else if (a == "--strict-slot-ctx") serve_strict_slot_ctx = true;
         else if (a == "--max-slot-ctx" && i + 1 < argc) serve_max_slot_ctx = std::atoi(argv[++i]);
+        else if (a == "--cache-ram" && i + 1 < argc) {
+            serve_cache_ram_mib = std::atoll(argv[++i]);
+            if (serve_cache_ram_mib < 0) {
+                std::fprintf(stderr, "--cache-ram expects a size in MiB (0 = off)\n");
+                return 1;
+            }
+        }
+        else if (a == "--cache-ram-min-tokens" && i + 1 < argc) {
+            serve_cache_ram_min_tokens = std::max(1, std::atoi(argv[++i]));
+        }
         else if (a == "--default-temp" && i + 1 < argc) serve_default_temp = (float)std::atof(argv[++i]);
         else if (a == "--default-top-p" && i + 1 < argc) serve_default_top_p = (float)std::atof(argv[++i]);
         else if (a == "--default-min-p" && i + 1 < argc) serve_default_min_p = (float)std::atof(argv[++i]);
@@ -1982,6 +2095,7 @@ int main(int argc, char ** argv) {
         if (cfg.fp8_prefill != FP8_PREFILL_OFF) {
             failures += run_selftest_fp8_prefill(eng, cfg.fp8_min_m);
         }
+        failures += run_selftest_slot_snapshot(eng);
         if (!mtp_path.empty()) {
             SpecDrafter dr;
             if (!eng.enable_mtp_io()) { std::fprintf(stderr, "enable_mtp_io failed\n"); return 1; }
@@ -2478,6 +2592,8 @@ int main(int argc, char ** argv) {
         scfg.n_slots = eng.num_slots();
         scfg.strict_slot_ctx = serve_strict_slot_ctx;
         scfg.max_slot_ctx = serve_max_slot_ctx;
+        scfg.cache_ram_bytes = (size_t)serve_cache_ram_mib * 1024 * 1024;
+        scfg.cache_ram_min_tokens = serve_cache_ram_min_tokens;
         scfg.default_temperature = serve_default_temp;
         scfg.default_top_p = serve_default_top_p;
         scfg.default_min_p = serve_default_min_p;

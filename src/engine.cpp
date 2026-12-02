@@ -43,6 +43,8 @@ void launch_moe_q8_down_ship(
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 
 // Step 7D super-fused decode kernels: per-group switches kept so each group can
 // be A/B benchmarked in isolation against the split pipeline.
@@ -890,6 +892,135 @@ bool InklingEngine::restore_slot0_checkpoint(const Slot0Checkpoint & ckpt) {
     HIP_CHECK(hipStreamSynchronize(stream_));
     cur_pos_ = ckpt.pos;
     slot_pos_[0] = ckpt.pos;
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// Full per-slot host snapshot (host-RAM prompt cache)
+// ----------------------------------------------------------------------------
+// Blob layout, for each layer slot s = 0..N_LAYER_SLOTS-1 in order:
+//   rows = Global ? pos : swa_rows        (head stride in VRAM = kv.cap rows)
+//   k_qs [N_HEAD_KV][rows][qs_row]  k_d [N_HEAD_KV][rows][d_row]
+//   v_qs [N_HEAD_KV][rows][qs_row]  v_d [N_HEAD_KV][rows][d_row]
+//   k_pos[rows]
+//   sconv hist [N_SCONV_CHANNELS * N_CONV_HIST] floats
+// The same walker sizes, saves and restores, so the three can never disagree.
+namespace {
+struct SnapPlane {
+    void *  dev;       // device base of head 0 (slot view)
+    size_t  row_bytes; // bytes per token row per head
+    size_t  heads;     // 1 for k_pos
+    size_t  dev_pitch; // bytes between heads in VRAM (cap * row_bytes)
+};
+} // namespace
+
+template <typename Fn>
+static size_t walk_slot_snapshot(const KVCacheSlot * views, float * const * sconv,
+                                 KVType kv_type, int32_t pos, int32_t swa_rows, Fn && fn) {
+    const size_t qs_row = (kv_type == KV_Q8_0) ? (size_t)HEAD_DIM : (size_t)(HEAD_DIM / 2);
+    const size_t d_row  = ((kv_type == KV_Q4_1) ? (size_t)(HEAD_DIM / 16) : (size_t)(HEAD_DIM / 32)) * sizeof(__half);
+    const size_t sconv_bytes = (size_t)N_SCONV_CHANNELS * N_CONV_HIST * sizeof(float);
+    size_t off = 0;
+    for (int s = 0; s < N_LAYER_SLOTS; ++s) {
+        const KVCacheSlot & kv = views[s];
+        const size_t rows = (size_t)(is_swa_slot(s) ? swa_rows : pos);
+        const size_t cap  = (size_t)kv.cap;
+        const SnapPlane planes[5] = {
+            { (void *)kv.k_qs,  qs_row,           (size_t)N_HEAD_KV, cap * qs_row },
+            { (void *)kv.k_d,   d_row,            (size_t)N_HEAD_KV, cap * d_row },
+            { (void *)kv.v_qs,  qs_row,           (size_t)N_HEAD_KV, cap * qs_row },
+            { (void *)kv.v_d,   d_row,            (size_t)N_HEAD_KV, cap * d_row },
+            { (void *)kv.k_pos, sizeof(int32_t),  (size_t)1,         cap * sizeof(int32_t) },
+        };
+        for (const SnapPlane & p : planes) {
+            const size_t width = rows * p.row_bytes;
+            if (width > 0) fn(p.dev, p.dev_pitch, width, p.heads, off);
+            off += width * p.heads;
+        }
+        fn((void *)(sconv ? sconv[s] : nullptr), sconv_bytes, sconv_bytes, (size_t)1, off);
+        off += sconv_bytes;
+    }
+    return off;
+}
+
+size_t InklingEngine::slot_snapshot_bytes(int32_t pos) const {
+    if (pos <= 0) return 0;
+    KVCacheSlot views[N_LAYER_SLOTS];
+    for (int s = 0; s < N_LAYER_SLOTS; ++s) views[s] = kv_slots_[s];
+    const int32_t swa_rows = std::min(pos, cfg_.swa_cap);
+    return walk_slot_snapshot(views, nullptr, cfg_.kv_type, pos, swa_rows,
+                              [](void *, size_t, size_t, size_t, size_t) {});
+}
+
+bool InklingEngine::save_slot_snapshot(int slot, SlotSnapshot & out) const {
+    if (slot < 0 || slot >= cfg_.n_slots) return false;
+    const int32_t pos = slot_pos_[slot];
+    if (pos <= 0) return false;
+    if (slot == 0 && cur_pos_ != pos) return false;
+
+    KVCacheSlot views[N_LAYER_SLOTS];
+    float * hists[N_LAYER_SLOTS];
+    for (int s = 0; s < N_LAYER_SLOTS; ++s) {
+        views[s] = slot_kv_view(slot, s);
+        hists[s] = slot_sconv_hist(slot, s);
+    }
+    const int32_t swa_rows = std::min(pos, cfg_.swa_cap);
+    const size_t bytes = slot_snapshot_bytes(pos);
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[bytes]);
+    if (!data) return false;
+
+    uint8_t * host = data.get();
+    walk_slot_snapshot(views, hists, cfg_.kv_type, pos, swa_rows,
+        [&](void * dev, size_t pitch, size_t width, size_t height, size_t off) {
+            HIP_CHECK(hipMemcpy2DAsync(host + off, width, dev, pitch, width, height,
+                                       hipMemcpyDeviceToHost, stream_));
+        });
+    HIP_CHECK(hipStreamSynchronize(stream_));
+
+    out.pos      = pos;
+    out.swa_cap  = cfg_.swa_cap;
+    out.swa_rows = swa_rows;
+    out.kv_type  = cfg_.kv_type;
+    out.bytes    = bytes;
+    out.data     = std::move(data);
+    return true;
+}
+
+bool InklingEngine::restore_slot_snapshot(int slot, int span, const SlotSnapshot & snap) {
+    if (slot < 0 || slot >= cfg_.n_slots || !snap.data || snap.pos <= 0) return false;
+    if (snap.swa_cap != cfg_.swa_cap || snap.kv_type != cfg_.kv_type ||
+        snap.swa_rows != std::min(snap.pos, cfg_.swa_cap) ||
+        snap.bytes != slot_snapshot_bytes(snap.pos)) {
+        return false;
+    }
+    reset_slot(slot, span);
+    // Leave a free row for the next token: a restored slot that is already full is useless.
+    if (snap.pos >= slot_ctx_limit(slot)) return false;
+
+    KVCacheSlot views[N_LAYER_SLOTS];
+    float * hists[N_LAYER_SLOTS];
+    for (int s = 0; s < N_LAYER_SLOTS; ++s) {
+        views[s] = slot_kv_view(slot, s);
+        hists[s] = slot_sconv_hist(slot, s);
+    }
+    const uint8_t * host = snap.data.get();
+    walk_slot_snapshot(views, hists, cfg_.kv_type, snap.pos, snap.swa_rows,
+        [&](void * dev, size_t pitch, size_t width, size_t height, size_t off) {
+            HIP_CHECK(hipMemcpy2DAsync(dev, pitch, host + off, width, width, height,
+                                       hipMemcpyHostToDevice, stream_));
+        });
+    // Quest page metadata is derived from the K rows: rebuild it for this slot's pages
+    // instead of shipping it (its VRAM layout is head-strided across the whole pool).
+    if (cfg_.sparse_pages > 0) {
+        for (int s = 0; s < N_LAYER_SLOTS; ++s) {
+            if (is_swa_slot(s)) continue;
+            launch_kv_update_page_minmax_prefill(views[s], slot_sparse_meta_view(slot, s),
+                                                 0, snap.pos, stream_);
+        }
+    }
+    HIP_CHECK(hipStreamSynchronize(stream_));
+    slot_pos_[slot] = snap.pos;
+    if (slot == 0) cur_pos_ = snap.pos;
     return true;
 }
 

@@ -1378,6 +1378,16 @@ struct SlotCacheSeg {
     std::vector<int32_t> toks;    // text: token ids
 };
 
+// One conversation offloaded to host RAM (--cache-ram). Same key format as a slot's
+// VRAM prefix cache ([prologue segments][trailing tokens]) plus the engine snapshot.
+struct HostCacheEntry {
+    std::vector<SlotCacheSeg> prologue;
+    std::vector<int32_t> toks;
+    int64_t total = 0;            // cached tokens == snap.pos
+    uint64_t last_used = 0;       // LRU sequence
+    InklingEngine::SlotSnapshot snap;
+};
+
 struct ActivityRecord {
     uint64_t id = 0;
     long timestamp = 0;
@@ -1584,6 +1594,18 @@ public:
             // mode (register bucket / re-read) the kernels were instantiated
             // for, mirroring the engine's startup printf into the log.
             add_log("INFO", eng_.sparse_select_slots_line());
+        }
+        if (host_cache_enabled()) {
+            // Past the SWA ring size a snapshot grows only by the Global KV rows.
+            const int32_t big = 1 << 16;
+            const size_t per_tok = eng_.slot_snapshot_bytes(big + 1) - eng_.slot_snapshot_bytes(big);
+            const size_t fixed   = eng_.slot_snapshot_bytes(big) - (size_t)big * per_tok;
+            std::snprintf(buf, sizeof(buf),
+                          "Host-RAM prompt cache: %.0f MiB budget, min %d tok "
+                          "(%.1f KiB/tok Global KV + up to %.1f MiB SWA/short-conv per conversation)",
+                          (double)cfg_.cache_ram_bytes / (1024.0 * 1024.0), cfg_.cache_ram_min_tokens,
+                          (double)per_tok / 1024.0, (double)fixed / (1024.0 * 1024.0));
+            add_log("INFO", buf);
         }
     }
 
@@ -1831,6 +1853,16 @@ public:
                 << ",\"cpu_embd_host_mib\":" << ((double)eng_.host_pinned_bytes() / (1024.0 * 1024.0))
                 << ",\"vision_workspace_mib\":" << (vision_ ? (double)vision_->workspace_bytes() / (1024.0 * 1024.0) : 0.0)
                 << ",\"vision_workspace_peak_mib\":" << (vision_ ? (double)vision_->peak_workspace_bytes() / (1024.0 * 1024.0) : 0.0)
+                << ",\"host_cache\":{\"enabled\":" << (host_cache_enabled() ? "true" : "false")
+                << ",\"budget_mib\":" << ((double)cfg_.cache_ram_bytes / (1024.0 * 1024.0))
+                << ",\"used_mib\":" << ((double)hc_bytes_pub_.load(std::memory_order_relaxed) / (1024.0 * 1024.0))
+                << ",\"entries\":" << hc_entries_pub_.load(std::memory_order_relaxed)
+                << ",\"min_tokens\":" << cfg_.cache_ram_min_tokens
+                << ",\"offloads\":" << hc_offloads_.load(std::memory_order_relaxed)
+                << ",\"hits\":" << hc_hits_.load(std::memory_order_relaxed)
+                << ",\"hit_tokens\":" << hc_hit_tokens_.load(std::memory_order_relaxed)
+                << ",\"evictions\":" << hc_evictions_.load(std::memory_order_relaxed)
+                << ",\"failures\":" << hc_failures_.load(std::memory_order_relaxed) << "}"
                 << ",\"uptime_s\":" << (long)uptime
                 << ",\"busy\":" << ((n_active > 0 || n_queued > 0) ? "true" : "false")
                 << ",\"active_requests\":" << n_active
@@ -2272,6 +2304,7 @@ private:
         if (drafter_) drafter_->reset();
         drafter_in_sync_ = (drafter_ != nullptr);
         clear_slot0_checkpoint();
+        clear_host_cache();
         for (int c = 0; c < MAX_CONCURRENT_SLOTS; ++c) {
             drafter_slot_sync_[c] = (drafter_ != nullptr && c < drafter_->num_slots());
             clear_slot_cache(c);
@@ -2363,6 +2396,189 @@ private:
         slot_cached_toks_[c].clear();
         slot_cache_valid_[c] = false;
         slot_cache_span_[c] = 0;
+    }
+
+    // ---- Host-RAM prompt cache (--cache-ram; scheduler thread only) ----------
+    // Lifecycle: a slot's VRAM prefix cache is offloaded right before it would be
+    // destroyed (overlap invalidation, or the slot being reused by another prompt);
+    // a later request whose prompt extends an offloaded conversation gets it restored
+    // into a free slot and only prefills the new suffix. Restored entries leave the
+    // host cache (they live in VRAM again until their next eviction).
+    bool host_cache_enabled() const { return cfg_.cache_ram_bytes > 0; }
+
+    void host_cache_publish() {
+        hc_bytes_pub_.store(host_cache_bytes_, std::memory_order_relaxed);
+        hc_entries_pub_.store(host_cache_.size(), std::memory_order_relaxed);
+    }
+
+    void clear_host_cache() {
+        host_cache_.clear();
+        host_cache_bytes_ = 0;
+        host_cache_publish();
+    }
+
+    static bool cache_seg_equal(const SlotCacheSeg & a, const SlotCacheSeg & b) {
+        if (a.is_image != b.is_image) return false;
+        if (a.is_image) return a.hash1 == b.hash1 && a.hash2 == b.hash2 && a.ntok == b.ntok;
+        return a.toks == b.toks;
+    }
+
+    // True if `e` is a prefix of (pro, toks): same prologue and a token-prefix tail.
+    // Such an entry is redundant once the longer conversation is cached.
+    static bool host_entry_subsumed(const HostCacheEntry & e,
+                                    const std::vector<SlotCacheSeg> & pro,
+                                    const std::vector<int32_t> & toks) {
+        if (e.prologue.size() != pro.size() || e.toks.size() > toks.size()) return false;
+        for (size_t i = 0; i < pro.size(); ++i) {
+            if (!cache_seg_equal(e.prologue[i], pro[i])) return false;
+        }
+        return std::equal(e.toks.begin(), e.toks.end(), toks.begin());
+    }
+
+    std::unique_ptr<HostCacheEntry> host_cache_take(size_t i) {
+        std::unique_ptr<HostCacheEntry> e = std::move(host_cache_[i]);
+        host_cache_.erase(host_cache_.begin() + (std::ptrdiff_t)i);
+        host_cache_bytes_ -= e->snap.bytes;
+        host_cache_publish();
+        return e;
+    }
+
+    // Drops entries subsumed by the incoming key, then LRU entries until `bytes` fit.
+    void host_cache_make_room(const std::vector<SlotCacheSeg> & pro,
+                              const std::vector<int32_t> & toks, size_t bytes) {
+        for (size_t i = host_cache_.size(); i-- > 0;) {
+            if (host_entry_subsumed(*host_cache_[i], pro, toks)) (void)host_cache_take(i);
+        }
+        while (!host_cache_.empty() && host_cache_bytes_ + bytes > cfg_.cache_ram_bytes) {
+            size_t lru = 0;
+            for (size_t i = 1; i < host_cache_.size(); ++i) {
+                if (host_cache_[i]->last_used < host_cache_[lru]->last_used) lru = i;
+            }
+            (void)host_cache_take(lru);
+            hc_evictions_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    // Copies slot c's valid VRAM prefix cache into host RAM (before it is overwritten).
+    void offload_slot_to_host(int c) {
+        if (!host_cache_enabled() || c < 0 || c >= eng_.num_slots() || !slot_cache_valid_[c]) return;
+        const int64_t total = slot_cached_total(c);
+        if (total < cfg_.cache_ram_min_tokens || (int64_t)eng_.slot_pos(c) != total) return;
+        const size_t bytes = eng_.slot_snapshot_bytes((int32_t)total);
+        if (bytes == 0 || bytes > cfg_.cache_ram_bytes) return;
+
+        host_cache_make_room(slot_mm_prologue_[c], slot_cached_toks_[c], bytes);
+        auto e = std::make_unique<HostCacheEntry>();
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!eng_.save_slot_snapshot(c, e->snap)) {
+            hc_failures_.fetch_add(1, std::memory_order_relaxed);
+            add_log("WARN", "Host cache: snapshot of slot s" + std::to_string(c) + " failed (host OOM?)");
+            return;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        e->prologue = slot_mm_prologue_[c];
+        e->toks = slot_cached_toks_[c];
+        e->total = total;
+        e->last_used = ++host_cache_lru_seq_;
+        host_cache_bytes_ += e->snap.bytes;
+        host_cache_.push_back(std::move(e));
+        host_cache_publish();
+        hc_offloads_.fetch_add(1, std::memory_order_relaxed);
+        char buf[224];
+        std::snprintf(buf, sizeof(buf),
+                      "Host cache: offloaded slot s%d (%lld tok, %.1f MiB) in %.1f ms [%zu entries, %.1f / %.1f MiB]",
+                      c, (long long)total, (double)bytes / (1024.0 * 1024.0), ms, host_cache_.size(),
+                      (double)host_cache_bytes_ / (1024.0 * 1024.0),
+                      (double)cfg_.cache_ram_bytes / (1024.0 * 1024.0));
+        add_log("INFO", buf);
+    }
+
+    // Longest host entry that is a prefix of `cand` (same rules as a VRAM slot hit).
+    int match_host_cache(const StreamJob & cand, int * out_len, int * resume_seg, int * resume_off) const {
+        int best = -1;
+        *out_len = 0;
+        for (size_t i = 0; i < host_cache_.size(); ++i) {
+            const HostCacheEntry & e = *host_cache_[i];
+            if (e.total <= *out_len) continue;
+            int rs = 0, ro = 0;
+            const int len = match_prefix_against(e.prologue, e.toks, e.total, cand, &rs, &ro);
+            if (len > *out_len) {
+                *out_len = len;
+                *resume_seg = rs;
+                *resume_off = ro;
+                best = (int)i;
+            }
+        }
+        return best;
+    }
+
+    // Free, unreserved window of `span` segments for a host-cache restore that needs
+    // more segments than the prompt estimate: prefers windows without warm VRAM caches,
+    // then the least-recently-used ones, then lower indices.
+    int find_free_window(int span, const bool * reserved, bool avoid_last) const {
+        const int n_slots = eng_.num_slots();
+        int best = -1;
+        int64_t best_score = INT64_MIN;
+        for (int c = 0; c + span <= n_slots; ++c) {
+            if (avoid_last && c == n_slots - 1) continue;
+            bool ok = true;
+            for (int s = c; s < c + span && ok; ++s) {
+                if (seg_owner_[s] != -1 || reserved[s]) ok = false;
+            }
+            if (!ok) continue;
+            int64_t score = (int64_t)(n_slots - c);
+            for (int k = 0; k < n_slots; ++k) {
+                if (!slot_cache_valid_[k]) continue;
+                const int k_end = k + std::max(1, slot_cache_span_[k]);
+                if (k < c + span && c < k_end) {
+                    score = std::min<int64_t>(score, -(int64_t)(1LL << 40) - (int64_t)slot_last_used_[k]);
+                }
+            }
+            if (score > best_score) {
+                best_score = score;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    // Loads a host entry into slot c (span segments). The slot's own previous cache is
+    // offloaded first. On failure the slot is left reset and the entry is dropped.
+    bool restore_host_entry(int c, int span, std::unique_ptr<HostCacheEntry> e) {
+        offload_slot_to_host(c);
+        clear_slot_cache(c);
+        if (c == 0) {
+            // Slot 0's prompt-end checkpoint and the drafter describe the old conversation.
+            clear_slot0_checkpoint();
+            if (drafter_ != nullptr) drafter_in_sync_ = false;
+        }
+        // With multi-slot MTP the drafter state of slot c describes the old conversation too:
+        // that slot decodes without MTP until its drafter is reset.
+        if (drafter_ != nullptr) drafter_slot_sync_[c] = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = eng_.restore_slot_snapshot(c, span, e->snap);
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        char buf[224];
+        if (!ok) {
+            hc_failures_.fetch_add(1, std::memory_order_relaxed);
+            std::snprintf(buf, sizeof(buf), "Host cache: restore of %lld tok into slot s%d (span %d) failed",
+                          (long long)e->total, c, span);
+            add_log("WARN", buf);
+            return false;
+        }
+        slot_mm_prologue_[c] = std::move(e->prologue);
+        slot_cached_toks_[c] = std::move(e->toks);
+        slot_cache_valid_[c] = true;
+        update_cache_span(c);
+        hc_hits_.fetch_add(1, std::memory_order_relaxed);
+        hc_hit_tokens_.fetch_add((uint64_t)e->total, std::memory_order_relaxed);
+        std::snprintf(buf, sizeof(buf),
+                      "Host cache: restored %lld tok (%.1f MiB) into slot s%d (span %d) in %.1f ms",
+                      (long long)e->total, (double)e->snap.bytes / (1024.0 * 1024.0), c, span, ms);
+        add_log("INFO", buf);
+        return true;
     }
 
     void clear_slot0_checkpoint() {
@@ -2515,6 +2731,7 @@ private:
             const int k_span = std::max(1, slot_cache_span_[k]);
             const int k_end = k + k_span;
             if (k < end_seg && start_seg < k_end) {
+                if (active_slots_[k] == nullptr) offload_slot_to_host(k);
                 clear_slot_cache(k);
                 if (drafter_ != nullptr) {
                     drafter_slot_sync_[k] = false;
@@ -2698,6 +2915,8 @@ private:
             int chosen_prefix_len = 0;
             int chosen_resume_seg = 0;
             int chosen_resume_off = 0;
+            int chosen_host_idx = -1;                     // host-RAM cache hit (index into host_cache_)
+            std::unique_ptr<HostCacheEntry> chosen_host;  // taken out of host_cache_ once chosen
 
             // Segments reserved by already-active jobs waiting to expand in-place
             bool expand_reserved[MAX_CONCURRENT_SLOTS] = {};
@@ -2903,6 +3122,41 @@ private:
                         }
                     }
 
+                    // Host-RAM prompt cache: restore a conversation that no longer lives in VRAM
+                    // when it beats the best VRAM hit by at least --cache-ram-min-tokens.
+                    // Gated on a free window: admission re-runs every scheduler step while jobs
+                    // queue behind busy slots, and the token compare is O(entries x prefix).
+                    if (host_cache_enabled() && !host_cache_.empty() && best_free_slot >= 0) {
+                        int hlen = 0, hseg = 0, hoff = 0;
+                        const int hidx = match_host_cache(*cand, &hlen, &hseg, &hoff);
+                        if (hidx >= 0 && hlen >= best_hit_len + cfg_.cache_ram_min_tokens) {
+                            const HostCacheEntry & he = *host_cache_[(size_t)hidx];
+                            // Same MTP trade-off as a VRAM hit: a short text-only restore into a
+                            // solo slot 0 is not worth losing drafter sync for.
+                            const bool skip_for_mtp =
+                                (strictly_solo && drafter_ != nullptr && cand->allow_mtp &&
+                                 he.prologue.empty() && hlen < 2048);
+                            // A multimodal entry can need more segments than est_prompt_toks implies.
+                            const int need_span = std::max(min_span, min_span_for_tokens((int32_t)he.total + 64));
+                            int w = -1;
+                            if (!skip_for_mtp) {
+                                w = (need_span == min_span) ? best_free_slot
+                                                            : find_free_window(need_span, queue_reserved, avoid_last_slot);
+                            }
+                            if (w >= 0) {
+                                chosen_slot = w;
+                                chosen_span = need_span;
+                                chosen_prefix_hit = true;
+                                chosen_ckpt_rollback = false;
+                                chosen_prefix_len = hlen;
+                                chosen_resume_seg = hseg;
+                                chosen_resume_off = hoff;
+                                chosen_host_idx = hidx;
+                                chosen_idx = idx;
+                                break;
+                            }
+                        }
+                    }
                     if (best_hit_slot >= 0) {
                         chosen_slot = best_hit_slot;
                         chosen_span = best_hit_span;
@@ -2967,6 +3221,9 @@ private:
 
                 next_job = pending_[chosen_idx];
                 pending_.erase(pending_.begin() + (std::ptrdiff_t)chosen_idx);
+                // Take the entry out now: the invalidation below may offload other slots and
+                // LRU-evict host entries, which must never free the one we are restoring.
+                if (chosen_host_idx >= 0) chosen_host = host_cache_take((size_t)chosen_host_idx);
                 pending_count_.store((int)pending_.size(), std::memory_order_relaxed);
                 active_slots_[chosen_slot] = next_job;
                 active_slots_pub_[chosen_slot] = next_job;
@@ -2993,6 +3250,14 @@ private:
 
             // ALWAYS invalidate every other slot's cached prefix overlapping [chosen_slot, chosen_slot + chosen_span)
             invalidate_overlapping_caches(chosen_slot, chosen_span, /*except_slot=*/chosen_slot);
+
+            if (chosen_host) {
+                // Replays the offloaded KV into the chosen slot (resets it to chosen_span);
+                // from here on it is an ordinary prefix hit on chosen_slot.
+                if (!restore_host_entry(chosen_slot, chosen_span, std::move(chosen_host))) {
+                    chosen_prefix_hit = false;
+                }
+            }
 
             if (!next_job->has_images) {
                 next_job->sched_prompt_tokens = (int)next_job->prompt_toks.size();
@@ -3057,6 +3322,7 @@ private:
                     }
                 }
                 if (!chosen_prefix_hit) {
+                    offload_slot_to_host(chosen_slot);
                     eng_.reset_slot(chosen_slot, chosen_span);
                     clear_slot_cache(chosen_slot);
                     reset_drafter_slot(chosen_slot);
@@ -3129,6 +3395,7 @@ private:
                     next_job->cur_vis_gen = 0;
                 } else {
                     next_job->sched_prompt_tokens = 0; // accumulated as segments are encoded
+                    offload_slot_to_host(chosen_slot);
                     eng_.reset_slot(chosen_slot, chosen_span);
                     clear_slot_cache(chosen_slot);
                     reset_drafter_slot(chosen_slot);
@@ -4875,6 +5142,18 @@ private:
     bool slot0_ckpt_valid_ = false;
     bool slot0_ckpt_drafter_valid_ = false;
     int  slot0_ckpt_span_ = 0;
+    // Host-RAM prompt cache (--cache-ram). Entries are touched ONLY by the scheduler
+    // thread; the atomics mirror its state for /health.
+    std::vector<std::unique_ptr<HostCacheEntry>> host_cache_;
+    size_t host_cache_bytes_ = 0;
+    uint64_t host_cache_lru_seq_ = 0;
+    std::atomic<uint64_t> hc_bytes_pub_{0};
+    std::atomic<uint64_t> hc_entries_pub_{0};
+    std::atomic<uint64_t> hc_offloads_{0};
+    std::atomic<uint64_t> hc_hits_{0};
+    std::atomic<uint64_t> hc_hit_tokens_{0};
+    std::atomic<uint64_t> hc_evictions_{0};
+    std::atomic<uint64_t> hc_failures_{0};
     uint64_t slot_last_used_[MAX_CONCURRENT_SLOTS] = {};
     uint64_t sched_lru_seq_ = 0;
     uint64_t vis_encode_gen_ = 0;
