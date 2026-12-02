@@ -1983,7 +1983,6 @@ void launch_sparse_global_select_v2(
                         scratch.page_scores, scratch.selected_pages, scratch.n_selected,
                         select_done, budget);
     }
-    }
 }
 
 void launch_sparse_global_select_v2_mrows(

@@ -2081,7 +2081,6 @@ void launch_sparse_global_select_v3(
                         scratch.page_scores, scratch.selected_pages, scratch.n_selected,
                         select_done, budget);
     }
-    }
 }
 
 // ----------------------------------------------------------------------------
