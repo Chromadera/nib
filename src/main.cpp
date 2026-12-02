@@ -149,7 +149,7 @@ static void print_usage(const char * argv0) {
         "                               replace all 24L GGUF MoE experts with a PRISM v3 VQ4+LDLQ overlay\n"
         "                               (env INKLING_PRISM_OVERLAY; CLI wins; dense weights/tokenizer come from -m)\n"
         "  --prism-vram-experts <0..128>\n"
-        "                               number of PRISM experts resident in GPU VRAM (default 128 = 100% GPU;\n"
+        "                               number of PRISM experts resident in GPU VRAM (default 128 = 100%% GPU;\n"
         "                               <128 enables zero-repack hybrid GPU + AVX-512/AVX2 CPU offload;\n"
         "                               env INKLING_PRISM_VRAM_EXPERTS; CLI wins)\n",
         NIB_VERSION, NIB_GPU_TARGET, argv0);
