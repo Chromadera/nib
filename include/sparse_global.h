@@ -10,7 +10,10 @@ namespace inkling {
 // Quest-Style Query-Aware Block-Sparse Global Attention (Step 7C)
 // ============================================================================
 //
-// Global layers (8 KV slots) attend over the full 256k context.  Tokens are
+// Global layers (8 KV slots) attend over the full context: up to 1M tokens
+// = SPARSE_MAX_PAGES = 16384 pages of metadata (1M is the officially supported
+// maximum; the model itself loses track before that, but the mechanism holds).
+// Tokens are
 // grouped into fixed pages of SPARSE_PAGE_SIZE = 64 consecutive positions
 // (which matches the WMMA prefill key tile BC = 64 exactly).
 //
@@ -38,19 +41,25 @@ namespace inkling {
 // covers the *entire* attention logit of every page that may be dropped.
 //
 // Metadata cost: N_HEAD_KV * max_pages * (2*128 + 2) B
-//   @ 256k (max_pages = 4096): 8 * 4096 * 258 B = 8,454,144 B = 8.06 MiB/slot
-//   across the 8 Global slots: 67.6 MB (64.5 MiB).
+//   @ 256k (max_pages =  4096):  8 *  4096 * 258 B =  8,454,144 B =  8.06 MiB/slot
+//   @ 512k (max_pages =  8192):  8 *  8192 * 258 B = 16,908,288 B = 16.13 MiB/slot
+//   @   1M (max_pages = 16384):  8 * 16384 * 258 B = 33,816,576 B = 32.25 MiB/slot
+//   across the 8 Global slots: 270.5 MB (258.0 MiB) at the 1M cap.
 //
-// Scratch cost (shared by all layers):
-//   page_scores      8 * 8 * 4096 * 4 B          = 1,048,576 B   ([qb][N_HEAD_KV][max_pages])
-//   q_min / q_max    8 * 8 * 3 * 128 * 4 B each  =  98,304 B each
-//   selected_pages   8 * 8 * 128 * 4 B           =  32,768 B
-//   n_selected       8 * 8 * 4 B                 =     256 B
-//                                          total = 1,278,208 B (1.22 MiB)
+// Scratch cost (shared by all layers AND all decode slots: ONE instance,
+// independent of the select mode the kernels are instantiated for):
+//   page_scores      8 * 8 * 16384 * 4 B         = 4,194,304 B   ([qb][N_HEAD_KV][max_pages])
+//   q_min / q_max    8 * 8 * 3 * 128 * 4 B each  =   196,608 B together
+//   selected_pages   8 * 8 * 256 * 4 B           =    65,536 B   (SPARSE_MAX_SELECTED entries)
+//   n_selected       8 * 8 * 4 B                 =       256 B
+//                                          total = 4,456,704 B (4.25 MiB)
+// (the pre-change block printed selected_pages as 128 entries = 32,768 B and a
+//  1,278,208 B total; SPARSE_MAX_SELECTED has always been 256 -- the number
+//  above is what sparse_global_scratch_bytes() actually allocates.)
 // ============================================================================
 
 constexpr int SPARSE_PAGE_SIZE        = 64;
-constexpr int SPARSE_MAX_PAGES        = 262144 / SPARSE_PAGE_SIZE;        // 4096
+constexpr int SPARSE_MAX_PAGES        = 1048576 / SPARSE_PAGE_SIZE;       // 16384 pages = 1M tokens
 constexpr int SPARSE_MAX_SELECTED     = 256;                              // per (q_block, kv_head); allows budgets up to 254
 constexpr int SPARSE_SINK_PAGES       = 2;                                // pages [0, 1]
 constexpr int SPARSE_RECENT_PAGES     = 24;                               // 1536 tokens >= 1024 RelBias window
@@ -62,7 +71,70 @@ constexpr int SPARSE_PREFILL_SCORE_CHUNKS = 8;
 constexpr int SPARSE_DECODE_SPLITS    = 16;                               // 16*8 = 128 CTAs
 constexpr int SPARSE_DEFAULT_PAGES    = 64;
 constexpr int SPARSE_TOPK_THREADS     = 256;
-constexpr int SPARSE_TOPK_SLOTS       = (SPARSE_MAX_PAGES + SPARSE_TOPK_THREADS - 1) / SPARSE_TOPK_THREADS;
+
+// ----------------------------------------------------------------------------
+// Select-kernel slot buckets: register array vs re-read
+// ----------------------------------------------------------------------------
+// The three fused page-score + Top-K kernels keep their candidate keys in a
+// per-thread `uint32_t key[SLOTS]` array, i.e. in VGPRs (thread `tid` owns the
+// keys at tid, tid + SPARSE_SEL_THREADS, ...).  SLOTS is a *template* parameter
+// so that the register cost is only paid by contexts that need it:
+//
+//   slots   covers pages   covers tokens   select mode
+//      16       <=  4096       <=   262,144   register (key[] in VGPRs)
+//      32       <=  8192       <=   524,288   register (key[] in VGPRs)
+//   re-read     <= 16384       <= 1,048,576   no array, keys recomputed from
+//                                             page_scores in every radix pass
+//
+// 64/128-slot register instantiations are deliberately NOT shipped: they need
+// 35-165 SGPRs beyond the wave32 budget and spill, failing scripts/spill_audit.sh.
+// Past 32 slots the select switches to re-read (sparse_select_reread()): the
+// kernel holds no key array at all and recomputes
+// key = score_key(page_scores[cand_begin + idx]) in each of the four radix
+// passes, the same shape sparse_block_topk in kernels_sparse_global.hip has
+// always used.  Deep contexts therefore cost O(passes) extra score reads instead
+// of O(pages) VGPRs, and the 16/32 register instantiations keep the exact codegen
+// they have shipped with.
+//
+// Mode boundaries (exact): register 16 -> [0, 4096], register 32 -> [4097, 8192],
+// re-read -> [8193, SPARSE_MAX_PAGES]; anything beyond SPARSE_MAX_PAGES is
+// rejected by the engine, and the static_asserts below keep a future cap raise
+// from silently truncating the candidate scan.
+//
+// NOTE on the boundary: the mode follows meta.max_pages = ceil(max_ctx / 64),
+// not the candidate count (max_pages - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES),
+// so the documented "256k" run (-c 262848 = 4107 pages) lands in bucket 32 even
+// though only 4081 pages are ever scanned.  -c 262144 and below stay on 16.
+constexpr int SPARSE_SEL_THREADS      = 256;
+
+// Smallest register bucket whose array covers ceil(pages / SPARSE_SEL_THREADS)
+// keys per thread (16 or 32); only meaningful while !sparse_select_reread(pages).
+// __host__ __device__ so the launchers can switch on meta.max_pages at runtime
+// and host callers still get it folded at compile time.
+__host__ __device__ constexpr int sparse_sel_slots(int pages) {
+    return (pages <= 16 * SPARSE_SEL_THREADS) ? 16 : 32;
+}
+
+// True when the select kernels must not materialise key[SLOTS]: above the largest
+// register bucket they recompute every key from page_scores inside each pass.
+// Exactly the complement of the register buckets (see the static_asserts).
+__host__ __device__ constexpr bool sparse_select_reread(int pages) {
+    return pages > 32 * SPARSE_SEL_THREADS;
+}
+
+static_assert(32 * SPARSE_SEL_THREADS == 8192, "register select buckets moved");
+static_assert(sparse_sel_slots(4096) == 16 && sparse_sel_slots(4097) == 32,
+              "bucket boundaries moved");
+// The register buckets must cover every page they are picked for, and re-read
+// must take over exactly one page past the largest of them.
+static_assert(sparse_sel_slots(32 * SPARSE_SEL_THREADS) * SPARSE_SEL_THREADS
+                  >= 32 * SPARSE_SEL_THREADS,
+              "largest register bucket does not cover its own page range");
+static_assert(!sparse_select_reread(32 * SPARSE_SEL_THREADS) &&
+              sparse_select_reread(32 * SPARSE_SEL_THREADS + 1),
+              "sparse_select_reread must be exactly the complement of the register buckets");
+static_assert(sparse_select_reread(SPARSE_MAX_PAGES),
+              "the page cap must land in re-read mode, not in a register bucket");
 
 // Step 8G: keep prefill exact-dense up to 64K context so multi-turn agentic chats
 // never bake sparse-prefill selection errors into downstream KV vectors, and use a

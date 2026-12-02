@@ -4,6 +4,7 @@
 // Self-contained, weight-free, low-VRAM (<200 MiB peak) correctness and
 // coherence verification suite covering every RDNA3/RDNA4 architecture-specific
 // code path in Nib:
+//   0. Sparse select-slot bucket table (host only; guards the VGPR key array)
 //   1. Raw Wave32 FP16 WMMA 16x16x16 + nib_pack_p_frag chained GEMM
 //   2. Dense SoA Q8_0 WMMA GEMM & QKV3 (tail + full tiles)
 //   3. Grouped MoE NVFP4 & Q8_0 WMMA Prefill (SITU + weighted combine + sconv)
@@ -175,6 +176,93 @@ test_raw_wmma_kernel(const __half * __restrict__ A,   // [16, 16] row-major
         const int row = nib_wmma_c_row(half_w, i);
         O_out[row * 16 + l16] = o_acc[i];
     }
+}
+
+// ============================================================================
+// Suite 0: sparse select mode bucketing (host only, no GPU work)
+// ============================================================================
+// The fused page-score + Top-K kernels hold `uint32_t key[SLOTS]` in VGPRs with
+// SLOTS = sparse_sel_slots(meta.max_pages) while the page count fits a register
+// bucket, and switch to re-read (sparse_select_reread, no array at all) above
+// it.  A register bucket that does not cover its page range, or a re-read range
+// that is not exactly the complement of the buckets, silently truncates the
+// candidate scan (the K-th page could then be anything).  These checks pin the
+// boundaries and the coverage invariant; the compiler-side twin is the
+// static_assert block in include/sparse_global.h.
+int run_test_sparse_select_slots() {
+    int bad = 0;
+    const int reg_pages = 32 * SPARSE_SEL_THREADS;   // last page count with a key array
+
+    // (a) exact mode boundaries (in pages, and in tokens at 64 tokens/page)
+    struct Case { int pages; int slots; bool reread; };
+    const Case cases[] = {
+        {0, 16, false}, {1, 16, false}, {4095, 16, false}, {4096, 16, false},
+        {4097, 32, false}, {8192, 32, false}, {8193, 32, true},
+        {12288, 32, true}, {SPARSE_MAX_PAGES, 32, true},
+    };
+    for (const Case & c : cases) {
+        const int got = sparse_sel_slots(c.pages);
+        if (got != c.slots) {
+            std::printf("  [FAIL] sparse_sel_slots(%d) = %d, want %d\n", c.pages, got, c.slots);
+            ++bad;
+        }
+        if (sparse_select_reread(c.pages) != c.reread) {
+            std::printf("  [FAIL] sparse_select_reread(%d) = %d, want %d\n",
+                        c.pages, (int)sparse_select_reread(c.pages), (int)c.reread);
+            ++bad;
+        }
+    }
+
+    // (b) register range: coverage + minimality over every page count that keeps
+    //     a key array -- slots * SPARSE_SEL_THREADS >= pages, and one bucket
+    //     smaller would not cover it (so the buckets are the cheapest covering
+    //     sizes), and re-read must be off throughout.
+    for (int pages = 0; pages <= reg_pages; ++pages) {
+        const int s = sparse_sel_slots(pages);
+        const bool is_bucket = (s == 16 || s == 32);
+        if (!is_bucket || s * SPARSE_SEL_THREADS < pages ||
+            (s > 16 && (s / 2) * SPARSE_SEL_THREADS >= pages) ||
+            sparse_select_reread(pages)) {
+            std::printf("  [FAIL] sparse_sel_slots(%d) = %d: bucket/coverage/minimality\n", pages, s);
+            ++bad;
+            break;
+        }
+    }
+
+    // (c) re-read range: exactly the complement of the register buckets, all the
+    //     way to the cap.  The kernels scan pages [SPARSE_SINK_PAGES,
+    //     n_pages - SPARSE_RECENT_PAGES) with a runtime slot bound of
+    //     ceil(n_cand / SPARSE_SEL_THREADS), which has to cover the largest
+    //     candidate count the cap allows -- that is the number of keys/thread a
+    //     register array would have needed, and the reason re-read exists.
+    const int max_cand = SPARSE_MAX_PAGES - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES;
+    const int max_slots = (max_cand + SPARSE_SEL_THREADS - 1) / SPARSE_SEL_THREADS;
+    for (int pages = reg_pages + 1; pages <= SPARSE_MAX_PAGES; ++pages) {
+        const int n_cand = pages - SPARSE_SINK_PAGES - SPARSE_RECENT_PAGES;
+        const int slots = (n_cand + SPARSE_SEL_THREADS - 1) / SPARSE_SEL_THREADS;
+        if (!sparse_select_reread(pages) || slots * SPARSE_SEL_THREADS < n_cand) {
+            std::printf("  [FAIL] re-read %d page(s): slots %d cover %d of %d\n",
+                        pages, slots, slots * SPARSE_SEL_THREADS, n_cand);
+            ++bad;
+            break;
+        }
+    }
+    if (max_slots <= 32) {
+        std::printf("  [FAIL] re-read cap needs only %d slots: the register path would do\n",
+                    max_slots);
+        ++bad;
+    }
+    if (SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE != 1048576) {
+        std::printf("  [FAIL] cap is %d tokens, want 1048576\n",
+                    SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE);
+        ++bad;
+    }
+
+    const bool ok = (bad == 0);
+    std::printf("[%s] 0. Sparse select modes (register <= %d pages, re-read <= %d, cap %d pages / %d tokens, threads %d)\n",
+                ok ? "PASS" : "FAIL", reg_pages, SPARSE_MAX_PAGES,
+                SPARSE_MAX_PAGES, SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE, SPARSE_SEL_THREADS);
+    return ok;
 }
 
 bool run_test_raw_wmma(hipStream_t stream) {
@@ -1564,6 +1652,7 @@ int main() {
     HIP_CHECK(hipStreamCreate(&stream));
 
     int fails = 0;
+    if (!run_test_sparse_select_slots())      ++fails;
     if (!run_test_raw_wmma(stream))           ++fails;
     if (!run_test_dense_wmma(stream))         ++fails;
     if (!run_test_moe_wmma(stream))           ++fails;
@@ -1573,7 +1662,7 @@ int main() {
     if (!run_test_vision_wmma(stream))        ++fails;
     if (!run_test_coherence(stream))          ++fails;
     if (!run_test_coresident_safety(stream))  ++fails;
-    int n_suites = 9;
+    int n_suites = 10;
 #if NIB_FP8_CODEGEN   // host pass (main() is host code; gfx11 device passes never see the suites)
     if (rdna4_fp8_prefill_supported()) {
         fails += run_rdna4_fp8_suites(stream, &n_suites);

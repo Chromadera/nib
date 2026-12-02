@@ -143,13 +143,11 @@ constexpr int FA_V4_NWARPS          = 8;
 constexpr int FA_V4_SWA_SPLITS      = 12;   // 12 x 8 KV heads =  96 CTAs (PPL-optimal)
 constexpr int FA_V4_GLOBAL_SPLITS   = 16;   // 16 x 8 KV heads = 128 CTAs
 constexpr int FA_V4_MAX_SPLITS      = 32;
-constexpr int FA_V4_SEL_THREADS     = 256;
-constexpr int FA_V4_SEL_SLOTS       = SPARSE_MAX_PAGES / FA_V4_SEL_THREADS; // 16
+constexpr int FA_V4_SEL_THREADS     = SPARSE_SEL_THREADS; // one candidate-key slot per thread
 constexpr int FA_V4_SELECT_CHUNKS   = 16;   // 16 x 8 KV heads = 128 CTAs
 
 static_assert(FA_V4_SWA_SPLITS    >= 1 && FA_V4_SWA_SPLITS    <= FA_V4_MAX_SPLITS, "split count");
 static_assert(FA_V4_GLOBAL_SPLITS >= 1 && FA_V4_GLOBAL_SPLITS <= FA_V4_MAX_SPLITS, "split count");
-static_assert(SPARSE_MAX_PAGES % FA_V4_SEL_THREADS == 0, "select slots");
 
 // ----------------------------------------------------------------------------
 // 1. SWA dense decode FA v4 (40 layers, window = SWA_WINDOW = 1024)

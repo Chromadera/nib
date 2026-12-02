@@ -209,9 +209,11 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
 
     // Quest block-sparse Global attention: all pages that may ever be scored are
     // capped at SPARSE_MAX_PAGES; the trailing SPARSE_RECENT_PAGES pages are always
-    // selected from raw KV (no min/max metadata), which sets a hard 263,680-token
-    // limit for the sparse path.
+    // selected from raw KV (no min/max metadata), which sets a hard
+    // (SPARSE_MAX_PAGES + SPARSE_RECENT_PAGES) * 64 = (16384 + 24) * 64 =
+    // 1,050,112-token limit for the sparse path.
     if (cfg_.sparse_pages > 0) {
+        sparse_max_pages_ = sparse_pages_for_ctx(cfg_.max_ctx);
         const int64_t max_pages_needed = ((int64_t)cfg_.max_ctx + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;
         if (max_pages_needed > (int64_t)SPARSE_MAX_PAGES + SPARSE_RECENT_PAGES) {
             std::fprintf(stderr,
@@ -260,6 +262,12 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
         std::printf("[InklingEngine] tok_embd=CPU pinned (%.1f MiB saved) | lm_head in VRAM\n",
                     (double)weights_.host_pinned_bytes / (1024.0 * 1024.0));
     }
+    if (cfg_.sparse_pages > 0) {
+        // One line per process: which select mode (register bucket or re-read) the
+        // fused page-score + Top-K kernels are instantiated for (the server also
+        // mirrors it into its telemetry log via sparse_select_slots_line()).
+        std::printf("%s\n", sparse_select_slots_line().c_str());
+    }
     if (cfg_.report_state_estimate) {
         const size_t est = estimate_state_bytes(cfg_, false);
         const size_t act = total_vram_bytes_ - weights_.total_vram_bytes;
@@ -293,6 +301,22 @@ bool InklingEngine::init(const std::string & model_path, const EngineConfig & cf
             cfg_.sparse_pages);
     }
     return true;
+}
+
+std::string InklingEngine::sparse_select_slots_line() const {
+    const int pages = sparse_max_pages_;
+    char b[192];
+    if (sparse_select_reread(pages)) {
+        std::snprintf(b, sizeof(b),
+                      "[sparse] select slots: re-read for %d page(s) (cap %d pages / %d tokens)",
+                      pages, (int)SPARSE_MAX_PAGES,
+                      (int)(SPARSE_MAX_PAGES * SPARSE_PAGE_SIZE));
+    } else {
+        std::snprintf(b, sizeof(b),
+                      "[sparse] select slots: %d (register) for %d page(s)",
+                      sparse_sel_slots(pages), pages);
+    }
+    return std::string(b);
 }
 
 size_t InklingEngine::estimate_state_bytes(const EngineConfig & cfg_in, bool with_mtp_io) {
@@ -359,8 +383,7 @@ size_t InklingEngine::estimate_state_bytes(const EngineConfig & cfg_in, bool wit
     t += A((max_ctx + 2048) * sizeof(int32_t)) + A((max_ctx + 2048) * sizeof(float));
     // 7. Quest page metadata + selection scratch
     if (cfg_in.sparse_pages > 0) {
-        const int32_t max_pages = std::min<int32_t>(
-            (int32_t)((max_ctx + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE), SPARSE_MAX_PAGES);
+        const int32_t max_pages = sparse_pages_for_ctx((int32_t)max_ctx);
         for (int s = 0; s < N_LAYER_SLOTS; ++s) {
             if (!is_swa_slot(s)) t += sparse_global_page_meta_bytes(max_pages, cfg_in.sparse_meta);
         }
@@ -526,8 +549,7 @@ void InklingEngine::alloc_state_and_scratch() {
     // 7. Quest block-sparse Global attention page metadata + shared selection scratch
     //    (allocated ONLY when --sparse-pages > 0: the dense path keeps 0 extra VRAM)
     if (cfg_.sparse_pages > 0) {
-        const int32_t max_pages = std::min<int32_t>(
-            (cfg_.max_ctx + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE, SPARSE_MAX_PAGES);
+        const int32_t max_pages = sparse_pages_for_ctx(cfg_.max_ctx);
         for (int s = 0; s < N_LAYER_SLOTS; ++s) {
             if (is_swa_slot(s)) {
                 continue;
