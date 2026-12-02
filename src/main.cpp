@@ -895,6 +895,27 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
         return 1;
     }
     snap.prompt_ring = std::move(pring);
+    // Raw bandwidth reference: ONE contiguous D2H of the same size into pinned memory.
+    // If the ring copy above is much slower, the cost is per-call overhead of the
+    // ~200-400 strided copies, not PCIe.
+    {
+        const size_t nb = snap.prompt_ring.bytes;
+        void * d = nullptr;
+        void * h = nullptr;
+        if (hipMalloc(&d, nb) == hipSuccess && hipHostMalloc(&h, nb, hipHostMallocDefault) == hipSuccess) {
+            (void)hipMemcpy(h, d, nb, hipMemcpyDeviceToHost); // warm-up
+            const auto tb = clk::now();
+            (void)hipMemcpy(h, d, nb, hipMemcpyDeviceToHost);
+            const double bms = ms_since(tb);
+            std::printf("[selftest] slot snapshot: contiguous pinned D2H of %.1f MiB: %.2f ms (%.1f GB/s)\n",
+                        (double)nb / (1024.0 * 1024.0), bms, (double)nb / (bms * 1e6));
+        } else {
+            (void)hipGetLastError();
+            std::printf("[selftest] slot snapshot: contiguous D2H reference skipped (allocation failed)\n");
+        }
+        if (h) (void)hipHostFree(h);
+        if (d) (void)hipFree(d);
+    }
     std::printf("[selftest] slot snapshot: %d+%d tok, snapshot %.1f MiB in %.1f ms, prompt-end ring %.1f MiB in "
                 "%.1f ms pageable / %.1f ms pinned\n",
                 L, G, (double)(snap.bytes() - snap.prompt_ring.bytes) / (1024.0 * 1024.0), save_ms,

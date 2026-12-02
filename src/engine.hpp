@@ -227,14 +227,20 @@ public:
                       int32_t * out_argmax, float * out_logits_buf = nullptr);
 
     // Host-RAM copy of ONE slot's mutable non-Global state at `pos` (a prompt
-    // boundary): the 40 SWA ring buffers (rows [0, min(pos, swa_cap))) and the 48
-    // short-conv histories.  Zero extra VRAM.  Global KV rows [0, pos) are never
+    // boundary): the SWA ring rows of the last min(pos, SWA_WINDOW) positions of the
+    // 40 SWA layers (the only ones any later query can attend to: decode reads
+    // positions [qp-W+1, qp], prefill masks qp-kp >= W) and the 48 short-conv
+    // histories.  Zero extra VRAM.  Global KV rows [0, pos) are never
     // rewritten while the slot keeps decoding past `pos`, so this is all that is
     // needed to rewind the slot to `pos` in place (prompt-end checkpoint), or to
     // rebuild the slot at `pos` from a host snapshot's Global rows.
     // Host buffer that is either pageable (new[]) or pinned (hipHostMalloc).
+    // No default member initialiser: GCC treats a nested class with one as not
+    // default-constructible until InklingEngine is complete, which unique_ptr needs.
     struct HostBufFree {
-        bool pinned = false;
+        bool pinned;
+        HostBufFree() noexcept : pinned(false) {}
+        explicit HostBufFree(bool p) noexcept : pinned(p) {}
         void operator()(uint8_t * p) const;
     };
     using HostBuf = std::unique_ptr<uint8_t[], HostBufFree>;
