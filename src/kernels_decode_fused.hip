@@ -391,12 +391,12 @@ static __device__ __forceinline__ float sconv_post_res_one(const SconvEpi & e, i
 
 // ============================================================================
 // A. mix_dual + ctrl_down_qkv3 + ctrl_apply_norm_qkv3  -> one launch
-//    grid = 98 blocks x 192 threads
-//      bid 0,1     : the two depth mixes (exact inkling_mix_dual_2304<5,4>)
-//      bid 2..97   : a = bid-2;  a < 48 -> ctrl_down tile (jd = a/16, 4 rows)
-//                                  all   -> ctrl_apply tile (ja = a/32)
-//    Scratch slots: apply uses 264..266 + 280..375 (unchanged layout),
-//                   384/385 mix flag, 386..388 down flags, 389..391 down acks.
+//    grid = 48 blocks x 288 threads
+//      bid 0,1     : the two depth mixes (exact inkling_mix_dual_2304<5,4>, lanes 0..191)
+//      bid 0..47   : ja = bid/16, tile = bid%16 (every block runs both ctrl_down
+//                    tile jd = ja, 4 ranks, and ctrl_apply tile ja, 144 ch)
+//    Scratch slots: apply uses 264..266 + 280..327,
+//                   384/385 mix flag/ack, 386..388 down flags, 389..391 down acks.
 // ============================================================================
 constexpr int A_S_MIX_DONE  = 384;
 constexpr int A_S_MIX_ACK   = 385;
@@ -532,12 +532,12 @@ static __device__ __forceinline__ void mix_dual_block(
     }
 }
 
-// 96 blocks x 288 threads: exactly one block per CU on gfx1100 (96 CUs), so
-// every spin barrier below is deadlock-free by construction.
+// 48 blocks x 288 threads (3 branches x 16 tiles; guarded by nib_grid_coresident /
+// nib_max_coresident_blocks with cap=3 so every spin barrier is deadlock-free):
 //   bid 0,1               : the two depth mixes (lanes 0..191 only)
-//   ja = bid/32, tile = bid%32
-//   tile < 16             : ctrl_down tile (jd = ja, ranks 4*tile..4*tile+3)
-//   always                : ctrl_apply tile (lanes 0..191 only)
+//   ja = bid/16, tile = bid%16
+//   all 48 blocks         : ctrl_down tile (jd = ja, ranks 4*tile..4*tile+3)
+//                           and ctrl_apply tile (lanes 0..191 only, 144 ch/tile)
 template <bool MROW>
 __launch_bounds__(288, 1)
 static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
@@ -601,11 +601,11 @@ static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
             (void)scratch_add(scratch, A_S_MIX_DONE);
         }
         // Fall through: bid 0/1 also serve as apply tiles 0/1 of branch 0 so the
-        // 96-block grid covers 3 x 32 apply tiles exactly (no extra blocks).
+        // 48-block grid covers 3 x 16 apply tiles exactly (no extra blocks).
     }
 
     const int ja      = bid / A_APPLY_TILES;  // 0..2
-    const int tile    = bid % A_APPLY_TILES;  // 0..31
+    const int tile    = bid % A_APPLY_TILES;  // 0..15
     const bool do_down = (tile < A_DOWN_PRODUCERS);
     const int jd      = ja;
     const int rd0     = tile * 4;
@@ -636,7 +636,7 @@ static __global__ void mix_dual_ctrl_qkv3_norm_decode_kernel(
 
     // All blocks (including the two mix blocks, which read each other's mix
     // output for ctrl_down) wait until BOTH depth mixes are published, and all
-    // 96 blocks ack so the self-reset can never run before every block has
+    // 48 blocks ack so the self-reset can never run before every block has
     // observed the flag (an early reset would spin the mix blocks forever).
     if (tid == 0) {
         spin_until(scratch, A_S_MIX_DONE, 2);
@@ -2433,7 +2433,7 @@ void launch_mix_ctrl_ffn_norm_router_topk_decode_v2(
         return;
     }
     if (n_states > 5 || router_scratch == nullptr ||
-        !nib_grid_coresident((const void *)mix_ctrl_ffn_norm_router_topk_fused_v2_kernel<5, false>, 288, 32, 4)) {
+        !nib_grid_coresident((const void *)mix_ctrl_ffn_norm_router_topk_fused_v2_kernel<5, false>, 288, 32, 3)) {
         launch_mix_ctrl_down_decode(res_query, states, n_states, msg, w_down,
                                     out_mixed, out_gate, stream);
         launch_ctrl_apply_ffn_norm_router_topk_decode(out_mixed, msg, out_gate,

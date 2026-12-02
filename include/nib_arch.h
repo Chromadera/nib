@@ -366,7 +366,7 @@ static __device__ __forceinline__ nib_wmma_hfrag_t nib_abs_wmma_hfrag(nib_wmma_h
 
 // Cached maximum co-resident blocks for cooperative spin-barrier kernels.
 // Uses min(hipOccupancyMaxActiveBlocksPerMultiprocessor, hw_cap_per_mp) * mp_count,
-// keyed by (device, kernel_ptr, block_threads) so distinct kernels never collide.
+// keyed by (device, kernel_ptr, block_threads, dyn_smem) so distinct kernels never collide.
 inline int nib_max_coresident_blocks(const void * kernel_ptr, int block_threads,
                                      int hw_cap_per_mp = 0, size_t dyn_smem = 0) {
     struct Entry {

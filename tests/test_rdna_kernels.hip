@@ -1410,7 +1410,8 @@ bool run_test_coresident_safety(hipStream_t stream) {
     float        * on3[3]   = {d_on0, d_on1, d_on2};
 
     // Reference: sequential 1-row execution for all MAX_ROWS rows (A, B, C)
-    std::vector<float> ref_on0((size_t)MAX_ROWS * N_EMBD), ref_xn_b((size_t)MAX_ROWS * N_EMBD), ref_xn_c((size_t)MAX_ROWS * N_EMBD);
+    std::vector<float> ref_on0((size_t)MAX_ROWS * N_EMBD), ref_on1((size_t)MAX_ROWS * N_EMBD), ref_on2((size_t)MAX_ROWS * N_EMBD);
+    std::vector<float> ref_xn_b((size_t)MAX_ROWS * N_EMBD), ref_xn_c((size_t)MAX_ROWS * N_EMBD);
     std::vector<float> ref_tw_b((size_t)MAX_ROWS * TOP_K), ref_tw_c((size_t)MAX_ROWS * TOP_K);
     std::vector<int32_t> ref_tid_b((size_t)MAX_ROWS * TOP_K), ref_tid_c((size_t)MAX_ROWS * TOP_K);
 
@@ -1424,6 +1425,8 @@ bool run_test_coresident_safety(hipStream_t stream) {
     }
     HIP_CHECK(hipStreamSynchronize(stream));
     HIP_CHECK(hipMemcpy(ref_on0.data(), d_on0, ref_on0.size() * sizeof(float), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_on1.data(), d_on1, ref_on1.size() * sizeof(float), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_on2.data(), d_on2, ref_on2.size() * sizeof(float), hipMemcpyDeviceToHost));
 
     for (int r = 0; r < MAX_ROWS; ++r) {
         const float * st_r[2] = {d_st0 + (size_t)r * N_EMBD, d_st1 + (size_t)r * N_EMBD};
@@ -1455,17 +1458,22 @@ bool run_test_coresident_safety(hipStream_t stream) {
     std::vector<float> h_chk((size_t)MAX_ROWS * N_EMBD), h_tw((size_t)MAX_ROWS * TOP_K);
     std::vector<int32_t> h_tid((size_t)MAX_ROWS * TOP_K);
 
+    const std::vector<float> * ref_on[3] = {&ref_on0, &ref_on1, &ref_on2};
     for (int nrows = 2; nrows <= MAX_ROWS; ++nrows) {
-        HIP_CHECK(hipMemsetAsync(d_on0, 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
+        for (int b = 0; b < 3; ++b) {
+            HIP_CHECK(hipMemsetAsync(on3[b], 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
+        }
         launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
             d_q, 4, st_arr, 2, d_o0,
             d_q, 3, st_arr, 2, d_o1,
             wd3, wg3, wf3, wn3, d_gate, on3, RMS_EPS, stream, d_scr, nrows);
         HIP_CHECK(hipStreamSynchronize(stream));
-        HIP_CHECK(hipMemcpy(h_chk.data(), d_on0, (size_t)nrows * N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
-        for (size_t i = 0; i < (size_t)nrows * N_EMBD; ++i) {
-            if (!std::isfinite(h_chk[i])) ++nans;
-            max_abs = std::max(max_abs, std::fabs(h_chk[i] - ref_on0[i]));
+        for (int b = 0; b < 3; ++b) {
+            HIP_CHECK(hipMemcpy(h_chk.data(), on3[b], (size_t)nrows * N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+            for (size_t i = 0; i < (size_t)nrows * N_EMBD; ++i) {
+                if (!std::isfinite(h_chk[i])) ++nans;
+                max_abs = std::max(max_abs, std::fabs(h_chk[i] - (*ref_on[b])[i]));
+            }
         }
 
         HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
@@ -1502,13 +1510,25 @@ bool run_test_coresident_safety(hipStream_t stream) {
         }
     }
 
-    // Also exercise step7h_fused v3 co-residency guards
+    // Also exercise step7h_fused v3 co-residency guards and verify finite outputs
+    HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)N_EMBD * sizeof(float), stream));
     launch_mix_ffn_norm_router_topk_decode_v3(
         d_q, st_arr, 2, d_nw, d_rw, d_bias, d_xn, d_tid, d_tw, d_scr, stream);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(h_chk.data(), d_xn, (size_t)N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < (size_t)N_EMBD; ++i) {
+        if (!std::isfinite(h_chk[i])) ++nans;
+    }
+
+    HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)N_EMBD * sizeof(float), stream));
     launch_mix_ctrl_ffn_norm_router_topk_decode_v3(
         d_q, st_arr, 2, d_o0, d_wd, d_wg, d_wf, d_nw, d_rw, d_bias,
         d_mixed, d_gate, d_xn, d_tid, d_tw, d_scr, stream);
     HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(h_chk.data(), d_xn, (size_t)N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < (size_t)N_EMBD; ++i) {
+        if (!std::isfinite(h_chk[i])) ++nans;
+    }
 
     HIP_CHECK(hipFree(d_q)); HIP_CHECK(hipFree(d_st0)); HIP_CHECK(hipFree(d_st1));
     HIP_CHECK(hipFree(d_o0)); HIP_CHECK(hipFree(d_o1)); HIP_CHECK(hipFree(d_gate));
