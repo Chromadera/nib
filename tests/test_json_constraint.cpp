@@ -295,6 +295,63 @@ int main() {
         expect_bad("nested array rejects string", nested2, R"({"tags":"x"})");
     }
 
+    // (review round 2, blocker 1) Every array element is validated against the
+    // item schema.  cur used to stay on element 1's leaf, so element 2 was
+    // forced to be the same kind.
+    {
+        std::vector<nibj::Node> an(3);
+        an[0].kind = nibj::Node::OBJ;
+        an[0].keys = {"a"};
+        an[0].kids = {1};
+        an[1].kind = nibj::Node::INT;
+        an[2].kind = nibj::Node::ARR;
+        an[2].items = 0;
+        Constraint ao1; ao1.build_from_nodes(an, 2);
+        expect_ok("array of objects, element 2", ao1, R"([{"a":1},{"a":2}])");
+        Constraint ao2; ao2.build_from_nodes(an, 2);
+        expect_ok("array of objects, element 3", ao2, R"([{"a":1},{"a":2},{"a":3}])");
+        Constraint ao3; ao3.build_from_nodes(an, 2);
+        expect_bad("array of objects rejects int element", ao3, R"([{"a":1},999])");
+
+        std::vector<nibj::Node> aa(3);
+        aa[0].kind = nibj::Node::INT;
+        aa[1].kind = nibj::Node::ARR;
+        aa[1].items = 0;
+        aa[2].kind = nibj::Node::ARR;
+        aa[2].items = 1;
+        Constraint ar1; ar1.build_from_nodes(aa, 2);
+        expect_ok("array of arrays, element 2", ar1, R"([[1,2],[3,4]])");
+        Constraint ar2; ar2.build_from_nodes(aa, 2);
+        expect_bad("array of arrays rejects scalar element", ar2, R"([[1,2],3])");
+    }
+
+    // (review round 2, blocker 2) Whitespace is legal between tokens but never
+    // before the root value, where a stuck model could emit it until max_tokens.
+    Constraint lw;
+    lw.build_object({"a"}, {{}}, {nibj::Node::INT}, {true});
+    expect_bad("leading whitespace before root value", lw, " {\"a\":1}");
+
+    Constraint lwm;
+    lwm.build_object({"a"}, {{}}, {nibj::Node::INT}, {true});
+    std::vector<std::string> wtoks = {" ", "{", "\n", "\t", "\"a\""};
+    std::vector<uint8_t> wmask;
+    lwm.fill(wmask, wtoks);
+    if (wmask[0] || wmask[2] || wmask[3]) {
+        std::printf("FAIL whitespace token allowed at the root value\n");
+        ++failures;
+    }
+    if (!wmask[1]) { std::printf("FAIL '{{' must be allowed at the root value\n"); ++failures; }
+
+    Constraint wsr;
+    wsr.build_object({"a"}, {{}}, {nibj::Node::INT}, {true});
+    wsr.feed('{');
+    bool run_ok = true;
+    for (int i = 0; i < nibj::kJMaxWsRun; ++i) {
+        if (!wsr.feed(' ')) { run_ok = false; break; }
+    }
+    if (!run_ok) { std::printf("FAIL interior whitespace run of kJMaxWsRun rejected\n"); ++failures; }
+    if (wsr.feed(' ')) { std::printf("FAIL whitespace run is unbounded\n"); ++failures; }
+
     std::printf(failures ? "\n%d FAILURES\n" : "\nall tests passed\n", failures);
     return failures ? 1 : 0;
 }

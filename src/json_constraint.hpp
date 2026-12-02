@@ -70,6 +70,11 @@ struct Frame {
 // Deeper nesting than this degrades the constraint (see Constraint::full()).
 static const int kJMaxDepth = 32;
 
+// Longest run of whitespace accepted between structural tokens.  Interior
+// whitespace is legal so pretty-printed JSON passes, but an unbounded run is
+// both a mask blowup and a way for a stuck model to emit spaces forever.
+static const int kJMaxWsRun = 32;
+
 // Everything that changes as bytes are consumed.  Deliberately POD apart from
 // `enum_lit`, which is short enough to stay in std::string's SSO buffer for
 // realistic keys and enum values.
@@ -99,6 +104,7 @@ struct Cursor {
     bool done = false;
     bool dead = false;
     bool key_has_content = false;
+    int  ws_run = 0;        // consecutive structural whitespace bytes
 
     std::string enum_lit;   // accumulated text of an enum value or a key
 };
@@ -296,6 +302,9 @@ private:
 
     bool feed_c(Cursor & c, unsigned char ch) const {
         if (c.dead || c.done) return false;
+        // Any structural byte ends a whitespace run (string/number internals
+        // never reach the run counter below).
+        if (ch != ' ' && ch != '\n' && ch != '\r' && ch != '\t') c.ws_run = 0;
 
         if (c.in_str) return feed_string(c, ch);
 
@@ -310,10 +319,17 @@ private:
         if (c.lit) return feed_literal(c, ch);
 
         // Insignificant whitespace is legal between JSON tokens.  Rejecting it
-        // forces a canonical layout the model was not trained on, and a model
-        // that wants `{\n  "key": …` then spends tokens contorting around the
-        // mask (observed: an empty "" key and a dropped property).
-        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') return true;
+        // outright forces a canonical layout the model was not trained on, and a
+        // model that wants `{\n  "key": …` then spends tokens contorting around
+        // the mask (observed: an empty "" key and a dropped property).
+        if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+            // ...but never before the root value.  At depth 0 awaiting a value
+            // the only legal bytes are value starters, so whitespace here is
+            // dead weight the model can loop on: live runs emitted repeated
+            // ' \r \r …' after <|content_text|> until finish_reason "length".
+            if (c.depth == 0 && c.need == N_VALUE) return false;
+            return ++c.ws_run <= kJMaxWsRun;
+        }
 
         switch (c.need) {
         case N_VALUE: return start_value(c, ch);
@@ -560,6 +576,12 @@ private:
             if (ch == ']') { --c.depth; return after_value(c); }
             if (ch == ',') {
                 if (f.next == 0) return false;          // a leading comma is not a separator
+                // Every element must be validated against the array's item
+                // schema.  Without this reset `cur` still points at the last
+                // leaf of element 1, so element 2 is forced to be the same
+                // kind: [{"a":1},{"a":2}] was rejected while [{"a":1},999]
+                // was accepted, and [[1,2],[3,4]] degraded the same way.
+                c.cur = (f.schema >= 0) ? nd(f.schema).items : -1;
                 c.need = N_VALUE;
                 return true;
             }
