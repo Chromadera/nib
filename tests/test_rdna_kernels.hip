@@ -1343,20 +1343,21 @@ bool run_test_coherence(hipStream_t stream) {
 }
 
 // ============================================================================
-// Test 9: Cooperative Spin-Barrier Co-Residency Safety (MTP mrows on any WGP count)
+// Test 9: Cooperative Spin-Barrier Co-Residency Safety & Chunk Parity (nrows=1..8)
 // ============================================================================
 bool run_test_coresident_safety(hipStream_t stream) {
     Rng rng(9009);
-    const int nrows = 4; // 96*4 = 384 blocks (exceeds 32-WGP / 16-WGP -> must safely fall back!)
+    constexpr int MAX_ROWS = 8;
 
-    std::vector<float> h_q((size_t)4 * N_EMBD), h_st((size_t)nrows * N_EMBD);
+    std::vector<float> h_q((size_t)4 * N_EMBD), h_st0((size_t)MAX_ROWS * N_EMBD), h_st1((size_t)MAX_ROWS * N_EMBD);
     std::vector<float> h_nw(N_EMBD), h_bias(N_EXPERT);
     std::vector<__half> h_wd((size_t)LOOP_GATE_RANK * 2 * N_EMBD);
     std::vector<__half> h_wg((size_t)N_EMBD * LOOP_GATE_RANK);
     std::vector<__half> h_wf((size_t)N_EMBD * LOOP_GATE_RANK);
     std::vector<__half> h_rw((size_t)N_EXPERT * N_EMBD);
     for (float & v : h_q)    v = rng.uniform(-0.3f, 0.3f);
-    for (float & v : h_st)   v = rng.uniform(-0.5f, 0.5f);
+    for (float & v : h_st0)  v = rng.uniform(-0.5f, 0.5f);
+    for (float & v : h_st1)  v = rng.uniform(-0.5f, 0.5f);
     for (float & v : h_nw)   v = rng.uniform(0.8f, 1.2f);
     for (float & v : h_bias) v = rng.uniform(-0.05f, 0.05f);
     for (__half & h : h_wd)  h = __float2half(rng.uniform(-0.04f, 0.04f));
@@ -1370,36 +1371,36 @@ bool run_test_coresident_safety(hipStream_t stream) {
     __half *d_wd, *d_wg, *d_wf, *d_rw;
 
     HIP_CHECK(hipMalloc(&d_q,     h_q.size() * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_st0,   h_st.size() * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_st1,   h_st.size() * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_o0,    (size_t)nrows * 4 * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_o1,    (size_t)nrows * 3 * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_gate,  (size_t)nrows * 3 * LOOP_GATE_RANK * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_st0,   h_st0.size() * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_st1,   h_st1.size() * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_o0,    (size_t)MAX_ROWS * 4 * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_o1,    (size_t)MAX_ROWS * 3 * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_gate,  (size_t)MAX_ROWS * 3 * LOOP_GATE_RANK * sizeof(float)));
     HIP_CHECK(hipMalloc(&d_nw,    N_EMBD * sizeof(float)));
     HIP_CHECK(hipMalloc(&d_bias,  N_EXPERT * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_on0,   (size_t)nrows * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_on1,   (size_t)nrows * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_on2,   (size_t)nrows * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_scr,   (size_t)nrows * 512 * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_xn,    (size_t)nrows * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_mixed, (size_t)nrows * N_EMBD * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_tw,    (size_t)nrows * TOP_K * sizeof(float)));
-    HIP_CHECK(hipMalloc(&d_tid,   (size_t)nrows * TOP_K * sizeof(int32_t)));
+    HIP_CHECK(hipMalloc(&d_on0,   (size_t)MAX_ROWS * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_on1,   (size_t)MAX_ROWS * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_on2,   (size_t)MAX_ROWS * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_scr,   (size_t)MAX_ROWS * 512 * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_xn,    (size_t)MAX_ROWS * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_mixed, (size_t)MAX_ROWS * N_EMBD * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_tw,    (size_t)MAX_ROWS * TOP_K * sizeof(float)));
+    HIP_CHECK(hipMalloc(&d_tid,   (size_t)MAX_ROWS * TOP_K * sizeof(int32_t)));
     HIP_CHECK(hipMalloc(&d_wd,    h_wd.size() * sizeof(__half)));
     HIP_CHECK(hipMalloc(&d_wg,    h_wg.size() * sizeof(__half)));
     HIP_CHECK(hipMalloc(&d_wf,    h_wf.size() * sizeof(__half)));
     HIP_CHECK(hipMalloc(&d_rw,    h_rw.size() * sizeof(__half)));
 
-    HIP_CHECK(hipMemset(d_scr, 0, (size_t)nrows * 512 * sizeof(float)));
-    HIP_CHECK(hipMemcpy(d_q,    h_q.data(),    h_q.size() * sizeof(float),   hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_st0,  h_st.data(),   h_st.size() * sizeof(float),  hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_st1,  h_st.data(),   h_st.size() * sizeof(float),  hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_nw,   h_nw.data(),   N_EMBD * sizeof(float),       hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), N_EXPERT * sizeof(float),     hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_wd,   h_wd.data(),   h_wd.size() * sizeof(__half), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_wg,   h_wg.data(),   h_wg.size() * sizeof(__half), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_wf,   h_wf.data(),   h_wf.size() * sizeof(__half), hipMemcpyHostToDevice));
-    HIP_CHECK(hipMemcpy(d_rw,   h_rw.data(),   h_rw.size() * sizeof(__half), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemset(d_scr, 0, (size_t)MAX_ROWS * 512 * sizeof(float)));
+    HIP_CHECK(hipMemcpy(d_q,    h_q.data(),    h_q.size() * sizeof(float),    hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_st0,  h_st0.data(),  h_st0.size() * sizeof(float),  hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_st1,  h_st1.data(),  h_st1.size() * sizeof(float),  hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_nw,   h_nw.data(),   N_EMBD * sizeof(float),        hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_bias, h_bias.data(), N_EXPERT * sizeof(float),      hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_wd,   h_wd.data(),   h_wd.size() * sizeof(__half),  hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_wg,   h_wg.data(),   h_wg.size() * sizeof(__half),  hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_wf,   h_wf.data(),   h_wf.size() * sizeof(__half),  hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(d_rw,   h_rw.data(),   h_rw.size() * sizeof(__half),  hipMemcpyHostToDevice));
 
     const float * st_arr[2] = {d_st0, d_st1};
     const __half * wd3[3]   = {d_wd, d_wd, d_wd};
@@ -1408,27 +1409,126 @@ bool run_test_coresident_safety(hipStream_t stream) {
     const float  * wn3[3]   = {d_nw, d_nw, d_nw};
     float        * on3[3]   = {d_on0, d_on1, d_on2};
 
-    // Exercises co-residency guards across decode_fused and step7h_fused (must complete with 0 hangs & finite outputs!)
-    launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
-        d_q, 4, st_arr, 2, d_o0,
-        d_q, 3, st_arr, 2, d_o1,
-        wd3, wg3, wf3, wn3, d_gate, on3, RMS_EPS, stream, d_scr, nrows);
-    launch_mix_ffn_norm_router_topk_decode_v2_mrows(
-        d_q, st_arr, 2, d_nw, d_rw, d_bias, d_xn, d_tid, d_tw, d_scr, nrows, stream);
-    launch_mix_ctrl_ffn_norm_router_topk_decode_v2_mrows(
-        d_q, st_arr, 2, d_o0, d_wd, d_wg, d_wf, d_nw, d_rw, d_bias,
-        d_mixed, d_gate, d_xn, d_tid, d_tw, d_scr, nrows, stream);
+    // Reference: sequential 1-row execution for all MAX_ROWS rows (A, B, C)
+    std::vector<float> ref_on0((size_t)MAX_ROWS * N_EMBD), ref_on1((size_t)MAX_ROWS * N_EMBD), ref_on2((size_t)MAX_ROWS * N_EMBD);
+    std::vector<float> ref_xn_b((size_t)MAX_ROWS * N_EMBD), ref_xn_c((size_t)MAX_ROWS * N_EMBD);
+    std::vector<float> ref_tw_b((size_t)MAX_ROWS * TOP_K), ref_tw_c((size_t)MAX_ROWS * TOP_K);
+    std::vector<int32_t> ref_tid_b((size_t)MAX_ROWS * TOP_K), ref_tid_c((size_t)MAX_ROWS * TOP_K);
+
+    for (int r = 0; r < MAX_ROWS; ++r) {
+        const float * st_r[2] = {d_st0 + (size_t)r * N_EMBD, d_st1 + (size_t)r * N_EMBD};
+        float * on_r[3] = {d_on0 + (size_t)r * N_EMBD, d_on1 + (size_t)r * N_EMBD, d_on2 + (size_t)r * N_EMBD};
+        launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
+            d_q, 4, st_r, 2, d_o0 + (size_t)r * 4 * N_EMBD,
+            d_q, 3, st_r, 2, d_o1 + (size_t)r * 3 * N_EMBD,
+            wd3, wg3, wf3, wn3, d_gate + (size_t)r * 3 * LOOP_GATE_RANK, on_r, RMS_EPS, stream, d_scr, 1);
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(ref_on0.data(), d_on0, ref_on0.size() * sizeof(float), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_on1.data(), d_on1, ref_on1.size() * sizeof(float), hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_on2.data(), d_on2, ref_on2.size() * sizeof(float), hipMemcpyDeviceToHost));
+
+    for (int r = 0; r < MAX_ROWS; ++r) {
+        const float * st_r[2] = {d_st0 + (size_t)r * N_EMBD, d_st1 + (size_t)r * N_EMBD};
+        launch_mix_ffn_norm_router_topk_decode_v2_mrows(
+            d_q, st_r, 2, d_nw, d_rw, d_bias,
+            d_xn + (size_t)r * N_EMBD, d_tid + (size_t)r * TOP_K, d_tw + (size_t)r * TOP_K, d_scr, 1, stream);
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(ref_xn_b.data(),  d_xn,  ref_xn_b.size() * sizeof(float),    hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_tw_b.data(),  d_tw,  ref_tw_b.size() * sizeof(float),    hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_tid_b.data(), d_tid, ref_tid_b.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+
+    for (int r = 0; r < MAX_ROWS; ++r) {
+        const float * st_r[2] = {d_st0 + (size_t)r * N_EMBD, d_st1 + (size_t)r * N_EMBD};
+        launch_mix_ctrl_ffn_norm_router_topk_decode_v2_mrows(
+            d_q, st_r, 2, d_o0 + (size_t)r * 4 * N_EMBD, d_wd, d_wg, d_wf, d_nw, d_rw, d_bias,
+            d_mixed + (size_t)r * N_EMBD, d_gate + (size_t)r * LOOP_GATE_RANK,
+            d_xn + (size_t)r * N_EMBD, d_tid + (size_t)r * TOP_K, d_tw + (size_t)r * TOP_K, d_scr, 1, stream);
+    }
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(ref_xn_c.data(),  d_xn,  ref_xn_c.size() * sizeof(float),    hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_tw_c.data(),  d_tw,  ref_tw_c.size() * sizeof(float),    hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(ref_tid_c.data(), d_tid, ref_tid_c.size() * sizeof(int32_t), hipMemcpyDeviceToHost));
+
+    // Sweep nrows = 2..MAX_ROWS exercising chunking boundaries & verify bit-exact parity
+    int nans = 0;
+    int id_mismatches = 0;
+    float max_abs = 0.0f;
+    std::vector<float> h_chk((size_t)MAX_ROWS * N_EMBD), h_tw((size_t)MAX_ROWS * TOP_K);
+    std::vector<int32_t> h_tid((size_t)MAX_ROWS * TOP_K);
+
+    const std::vector<float> * ref_on[3] = {&ref_on0, &ref_on1, &ref_on2};
+    for (int nrows = 2; nrows <= MAX_ROWS; ++nrows) {
+        for (int b = 0; b < 3; ++b) {
+            HIP_CHECK(hipMemsetAsync(on3[b], 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
+        }
+        launch_mix_dual_ctrl_qkv3_norm_decode_mrows(
+            d_q, 4, st_arr, 2, d_o0,
+            d_q, 3, st_arr, 2, d_o1,
+            wd3, wg3, wf3, wn3, d_gate, on3, RMS_EPS, stream, d_scr, nrows);
+        HIP_CHECK(hipStreamSynchronize(stream));
+        for (int b = 0; b < 3; ++b) {
+            HIP_CHECK(hipMemcpy(h_chk.data(), on3[b], (size_t)nrows * N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+            for (size_t i = 0; i < (size_t)nrows * N_EMBD; ++i) {
+                if (!std::isfinite(h_chk[i])) ++nans;
+                max_abs = std::max(max_abs, std::fabs(h_chk[i] - (*ref_on[b])[i]));
+            }
+        }
+
+        HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
+        launch_mix_ffn_norm_router_topk_decode_v2_mrows(
+            d_q, st_arr, 2, d_nw, d_rw, d_bias, d_xn, d_tid, d_tw, d_scr, nrows, stream);
+        HIP_CHECK(hipStreamSynchronize(stream));
+        HIP_CHECK(hipMemcpy(h_chk.data(), d_xn,  (size_t)nrows * N_EMBD * sizeof(float),  hipMemcpyDeviceToHost));
+        HIP_CHECK(hipMemcpy(h_tw.data(),  d_tw,  (size_t)nrows * TOP_K * sizeof(float),   hipMemcpyDeviceToHost));
+        HIP_CHECK(hipMemcpy(h_tid.data(), d_tid, (size_t)nrows * TOP_K * sizeof(int32_t), hipMemcpyDeviceToHost));
+        for (size_t i = 0; i < (size_t)nrows * N_EMBD; ++i) {
+            if (!std::isfinite(h_chk[i])) ++nans;
+            max_abs = std::max(max_abs, std::fabs(h_chk[i] - ref_xn_b[i]));
+        }
+        for (size_t i = 0; i < (size_t)nrows * TOP_K; ++i) {
+            if (h_tid[i] != ref_tid_b[i]) ++id_mismatches;
+            max_abs = std::max(max_abs, std::fabs(h_tw[i] - ref_tw_b[i]));
+        }
+
+        HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)nrows * N_EMBD * sizeof(float), stream));
+        launch_mix_ctrl_ffn_norm_router_topk_decode_v2_mrows(
+            d_q, st_arr, 2, d_o0, d_wd, d_wg, d_wf, d_nw, d_rw, d_bias,
+            d_mixed, d_gate, d_xn, d_tid, d_tw, d_scr, nrows, stream);
+        HIP_CHECK(hipStreamSynchronize(stream));
+        HIP_CHECK(hipMemcpy(h_chk.data(), d_xn,  (size_t)nrows * N_EMBD * sizeof(float),  hipMemcpyDeviceToHost));
+        HIP_CHECK(hipMemcpy(h_tw.data(),  d_tw,  (size_t)nrows * TOP_K * sizeof(float),   hipMemcpyDeviceToHost));
+        HIP_CHECK(hipMemcpy(h_tid.data(), d_tid, (size_t)nrows * TOP_K * sizeof(int32_t), hipMemcpyDeviceToHost));
+        for (size_t i = 0; i < (size_t)nrows * N_EMBD; ++i) {
+            if (!std::isfinite(h_chk[i])) ++nans;
+            max_abs = std::max(max_abs, std::fabs(h_chk[i] - ref_xn_c[i]));
+        }
+        for (size_t i = 0; i < (size_t)nrows * TOP_K; ++i) {
+            if (h_tid[i] != ref_tid_c[i]) ++id_mismatches;
+            max_abs = std::max(max_abs, std::fabs(h_tw[i] - ref_tw_c[i]));
+        }
+    }
+
+    // Also exercise step7h_fused v3 co-residency guards and verify finite outputs
+    HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)N_EMBD * sizeof(float), stream));
     launch_mix_ffn_norm_router_topk_decode_v3(
         d_q, st_arr, 2, d_nw, d_rw, d_bias, d_xn, d_tid, d_tw, d_scr, stream);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemcpy(h_chk.data(), d_xn, (size_t)N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < (size_t)N_EMBD; ++i) {
+        if (!std::isfinite(h_chk[i])) ++nans;
+    }
+
+    HIP_CHECK(hipMemsetAsync(d_xn, 0, (size_t)N_EMBD * sizeof(float), stream));
     launch_mix_ctrl_ffn_norm_router_topk_decode_v3(
         d_q, st_arr, 2, d_o0, d_wd, d_wg, d_wf, d_nw, d_rw, d_bias,
         d_mixed, d_gate, d_xn, d_tid, d_tw, d_scr, stream);
     HIP_CHECK(hipStreamSynchronize(stream));
-
-    std::vector<float> h_chk((size_t)nrows * N_EMBD);
-    HIP_CHECK(hipMemcpy(h_chk.data(), d_xn, h_chk.size() * sizeof(float), hipMemcpyDeviceToHost));
-    int nans = 0;
-    for (float v : h_chk) if (!std::isfinite(v)) ++nans;
+    HIP_CHECK(hipMemcpy(h_chk.data(), d_xn, (size_t)N_EMBD * sizeof(float), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < (size_t)N_EMBD; ++i) {
+        if (!std::isfinite(h_chk[i])) ++nans;
+    }
 
     HIP_CHECK(hipFree(d_q)); HIP_CHECK(hipFree(d_st0)); HIP_CHECK(hipFree(d_st1));
     HIP_CHECK(hipFree(d_o0)); HIP_CHECK(hipFree(d_o1)); HIP_CHECK(hipFree(d_gate));
@@ -1438,9 +1538,9 @@ bool run_test_coresident_safety(hipStream_t stream) {
     HIP_CHECK(hipFree(d_tw)); HIP_CHECK(hipFree(d_tid));
     HIP_CHECK(hipFree(d_wd)); HIP_CHECK(hipFree(d_wg)); HIP_CHECK(hipFree(d_wf)); HIP_CHECK(hipFree(d_rw));
 
-    const bool ok = (nans == 0);
-    std::printf("[%s] 9. Cooperative Co-Residency Safety (nrows=%d, %d MPs): nans=%d (no deadlock)\n",
-                ok ? "PASS" : "FAIL", nrows, nib_device_mp_count(), nans);
+    const bool ok = (nans == 0 && id_mismatches == 0 && max_abs == 0.0f);
+    std::printf("[%s] 9. Cooperative Co-Residency & Chunk Parity (nrows=1..%d, %d MPs): nans=%d max_abs=%.6g id_err=%d (bit-exact, no deadlock)\n",
+                ok ? "PASS" : "FAIL", MAX_ROWS, nib_device_mp_count(), nans, max_abs, id_mismatches);
     return ok;
 }
 
