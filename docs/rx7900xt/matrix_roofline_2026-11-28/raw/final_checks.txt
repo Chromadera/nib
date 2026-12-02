@@ -1,0 +1,63 @@
+# --- provenance ------------------------------------------------------------
+# what     : re-check of the merged branch head (not the staged b3 binary): clean build,
+#            spill audit, kernel suites, selftest on both quants, and a parity diff of the
+#            selftest verdict lines against the staged b3 captures in this directory
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : 072b707fd9cc=nib(06fcd0d) b69893c60714=nib_kernel_test
+# cmd      : cmake --build build -j4; scripts/spill_audit.sh build; HIP_VISIBLE_DEVICES=0
+#            ./build/nib_kernel_test; HIP_VISIBLE_DEVICES=0 ./build/nib selftest -m <model>
+#            -c 262848 --kv-type q4_1 --sparse-pages 224
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+
+== build (cmake --build build -j4)
+build exit=0
+warning lines: 0
+
+== scripts/spill_audit.sh build
+==> AUDIT PASS: 0 SGPR spills, 0 VGPR spills, 0 private segment, 0 stubs (gfx1100)
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 64 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 28 maxVGPR=190 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+
+== ./build/nib_kernel_test
+[PASS] 1. Raw Wave32 WMMA + pack_p_frag: C max_abs=3.26e-07 cos=1.000000 | O max_abs=6.78e-07 cos=1.000000
+[PASS] 2. Dense SoA-Q8 WMMA & QKV3 (M=73): max_abs=0.0097 cos=0.9999999 qkv3_diff=0.00e+00
+[PASS] 3. Grouped MoE WMMA Prefill (M=19): NVFP4 cos=0.9999999 max_abs=0.0040 | Q8 cos=0.9999998 max_abs=2.3957
+[PASS] 4. Core WMMA (ctrl + router, M=37): ctrl cos=1.0000000 max_abs=0.0011 | router top8=99.3% w_abs=0.0052
+[PASS] 5. FA Prefill WMMA (Global Q8_0, M=73): max_abs=0.0001 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q8_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (Global Q4_1, M=73): max_abs=0.0001 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q4_1, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (Global Q4_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q4_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 6. Sparse Global Quest+FA WMMA (Q8_MM, n_kv=4169): sel=ok max_abs=0.0000 cos=0.9999999
+[PASS] 6. Sparse Global Quest+FA WMMA (Q4_MM, n_kv=4169): sel=ok max_abs=0.0000 cos=0.9999999
+[PASS] 7. Vision WMMA (patch_embed + FA d=64): pe cos=1.0000000 max_abs=0.0012 | fa cos=1.0000000 max_abs=0.0000
+[PASS] 8. Cross-WG Coherence Stress (32 WGs x 200 rounds): errors=0
+[PASS] 9. Cooperative Co-Residency Safety (nrows=4, 42 MPs): nans=0 (no deadlock)
+[SKIP] 10-11. RDNA4 FP8 WMMA suites (built without gfx1200/gfx1201)
+ALL 9 RDNA KERNEL SUITES PASSED (gfx1100 / RDNA3)
+
+== selftest verdict lines, NVFP4-23 (shipped head)
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=111 next_dec=111 | max_diff=0.51299 | cos_sim=0.9995887
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=72.5 (dof=69, gate 139.5), |Z/Z_ref-1|=8.10e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2574 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=78.1 (dof=71, gate 142.5), |Z/Z_ref-1|=8.10e-08, |p(excl)-ref|=2.09e-08, p(argmax)=0.2574 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS
+
+== selftest verdict lines, GSQ-RCO-IQ3_S (shipped head)
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=96 next_dec=96 | max_diff=0.81369 | cos_sim=0.9995041
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=110.4 (dof=106, gate 193.4), |Z/Z_ref-1|=4.64e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2385 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=115.7 (dof=121, gate 214.3), |Z/Z_ref-1|=4.64e-08, |p(excl)-ref|=1.11e-08, p(argmax)=0.2385 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS
+
+== parity of those verdict lines vs raw/selftest_{nvfp4,iq3s}_b3.txt
+NVFP4: verdict/checksum lines identical to the staged b3 capture
+IQ3_S: verdict/checksum lines identical to the staged b3 capture

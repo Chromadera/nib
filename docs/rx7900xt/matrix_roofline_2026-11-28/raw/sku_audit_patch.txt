@@ -1,0 +1,20 @@
+# --- provenance ------------------------------------------------------------
+# what     : scripts/sku_audit.sh src/kernels_wmma_prefill.hip (per-target code object notes, head)
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : sha256 e1fb9f6355b3=nib_b0(base) ac5802a73700=nib_b1 3d24a23d004a=nib_b2 072b707fd9cc=nib_b3(patched, byte-identical to build/nib at the shipped tree)
+# cmd      : scripts/sku_audit.sh src/kernels_wmma_prefill.hip
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+target      kernels  maxVGPR  maxSGPR    maxLDS    sSpill    vSpill
+gfx1100          28      190       48     34336         0         0
+gfx1101          28      190       48     34336         0         0
+gfx1102          28      190       48     34336         0         0
+gfx1103          28      190       48     34336         0         0
+gfx1200          28      188       48     34336         0         0
+gfx1201          28      188       48     34336         0         0

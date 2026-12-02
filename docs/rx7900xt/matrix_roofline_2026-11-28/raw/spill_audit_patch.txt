@@ -1,0 +1,37 @@
+# --- provenance ------------------------------------------------------------
+# what     : scripts/spill_audit.sh on the head tree (whole build, per object: SGPR/VGPR spills, scratch, maxVGPR/maxLDS)
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : sha256 e1fb9f6355b3=nib_b0(base) ac5802a73700=nib_b1 3d24a23d004a=nib_b2 072b707fd9cc=nib_b3(patched, byte-identical to build/nib at the shipped tree)
+# cmd      : scripts/spill_audit.sh build
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+=== Auditing GPU target: gfx1100 ===
+kernels_core.o               kernels= 47 maxVGPR=136 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=131 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 18 maxVGPR= 70 maxSGPR= 40 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 22 maxVGPR= 96 maxSGPR= 45 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=196 maxSGPR= 85 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 11 maxVGPR=112 maxSGPR= 47 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels=  9 maxVGPR=161 maxSGPR= 58 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 56 maxVGPR=161 maxSGPR= 60 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=131 maxSGPR= 41 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 64 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=161 maxSGPR= 46 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels=  9 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=215 maxSGPR= 98 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=121 maxSGPR= 56 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=111 maxSGPR= 71 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 22 maxVGPR= 95 maxSGPR= 55 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 13 maxVGPR=246 maxSGPR= 52 maxLDS=10240 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=174 maxSGPR= 30 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 28 maxVGPR=190 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 39 maxSGPR= 37 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 12 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+test_rdna_kernels.o          kernels=  2 maxVGPR= 36 maxSGPR= 22 maxLDS= 1536 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+==> AUDIT PASS: 0 SGPR spills, 0 VGPR spills, 0 private segment, 0 stubs (gfx1100)

@@ -1,0 +1,71 @@
+# --- provenance ------------------------------------------------------------
+# what     : rocprofv3 --kernel-trace per-kernel tables, iq3s: b0 (base) vs b3 (patched), pp8192 -n 8 -r 1, ubatch 512 and 1024, one session per pair
+# when     : 2026-11-30 (local time), test card to itself on a gfx1100 RX 7900 XT host
+#            (the host's other device and any resident serving process were pinned out with
+#            HIP_VISIBLE_DEVICES/ROCR_VISIBLE_DEVICES; scratch went to disk rather than the
+#            tmpfs /tmp, and every harness asserted MemAvailable >= 12 GiB before starting)
+# base     : 67290a3 (v0.4.1); patched tree = the shipped build
+# toolchain: ROCm core 10.2, HIP 7.17.26434, AMD clang 24.0.0git
+# binaries : sha256 e1fb9f6355b3=nib_b0(base) ac5802a73700=nib_b1 3d24a23d004a=nib_b2 072b707fd9cc=nib_b3(patched, byte-identical to build/nib at the shipped tree)
+# cmd      : docs/rx7900xt/matrix_roofline_2026-11-28/scripts/trace_ab.sh + python3 scripts/agg_trace_ab.py base.csv patched.csv 8192
+# note     : deployment host/path strings replaced by scripts/scrub.sh markers; numbers,
+#            hashes and kernel names are verbatim.
+# ---------------------------------------------------------------------------
+### --ubatch 512
+kernel                                        base ms     %   disp b us/tok patch ms     %   disp p us/tok   delta
+inkling::iq_moe_gate_up_wmma_kernel            800.55  31.9    816    97.72   797.20  32.0    816    97.31   -0.4%
+inkling::iq_moe_down_wmma_kernel               378.82  15.1    816    46.24   377.12  15.1    816    46.03   -0.4%
+inkling::inkling_fa_prefill_gqa_wmma_kernel    260.27  10.4    816    31.77   257.40  10.3    816    31.42   -1.1%
+inkling::dense_q8_wmma_kernel                  217.30   8.7   1156    26.53   213.59   8.6   1156    26.07   -1.7%
+inkling::dense_q8_wmma_qkv3_kernel             150.71   6.0    476    18.40   143.86   5.8    476    17.56   -4.5%
+inkling::inkling_ctrl_down_prefill_wmma_kern    70.36   2.8    816     8.59    70.27   2.8    816     8.58   -0.1%
+inkling::compute_iq_expert_amax_kernel          60.51   2.4     48     7.39    60.58   2.4     48     7.39    0.1%
+inkling::moe_iq_down_wsum_kernel                51.45   2.0    768     6.28    51.52   2.1    768     6.29    0.1%
+inkling::router_gemm_topk_prefill_wmma_kerne    50.32   2.0    816     6.14    50.30   2.0    816     6.14   -0.0%
+inkling::r_prep_reltable_prefill_kernel(floa    44.84   1.8    816     5.47    44.83   1.8    816     5.47   -0.0%
+inkling::moe_iq_gate_up_situ_kernel             40.79   1.6    768     4.98    40.99   1.6    768     5.00    0.5%
+inkling::iq_moe_combine_sconv_kernel(int con    37.25   1.5    816     4.55    37.15   1.5    816     4.53   -0.3%
+inkling::repack_iq_blocks_kernel                34.84   1.4     48     4.25    34.91   1.4     48     4.26    0.2%
+inkling::inkling_mix_2304_kernel                30.86   1.2    816     3.77    30.85   1.2    816     3.77   -0.0%
+inkling::inkling_ctrl_apply_prefill_wmma_ker    28.73   1.1    816     3.51    28.70   1.2    816     3.50   -0.1%
+inkling::inkling_mix_dual_2304_kernel           26.87   1.1    408     3.28    26.95   1.1    408     3.29    0.3%
+inkling::qkv_qkvr_prep_fused_decode_kernel      26.03   1.0    768     3.18    26.01   1.0    768     3.18   -0.1%
+inkling::inkling_fa_decode_combine_kernel(fl    22.49   0.9    768     2.75    22.38   0.9    768     2.73   -0.5%
+__amd_rocclr_fillBufferUnAligned                22.17   0.9   1616     2.71    22.20   0.9   1616     2.71    0.1%
+inkling::sconv_kv_dual_prefill_kernel(float     18.97   0.8    816     2.32    18.90   0.8    816     2.31   -0.4%
+inkling::inkling_mix_rms_norm_2304_kernel       18.12   0.7    792     2.21    18.02   0.7    792     2.20   -0.5%
+inkling::iq_moe_route_kernel(int const*, flo    13.80   0.5    816     1.68    13.77   0.6    816     1.68   -0.2%
+TOTAL GPU kernel time                         2512.04 100.0  23655                      0.00  2493.38           -0.7%
+dispatches: base 23655 patched 23655 | WMMA-class share: base 77.9% patched 77.7%
+moe_gate_up_wmma_kernel: 800.5 -> 797.2 ms (31.9% of prefill -> 32.0%), -0.4%
+moe_down_wmma_kernel: 378.8 -> 377.1 ms (15.1% of prefill -> 15.1%), -0.4%
+
+### --ubatch 1024
+kernel                                        base ms     %   disp b us/tok patch ms     %   disp p us/tok   delta
+inkling::iq_moe_gate_up_wmma_kernel            653.47  29.2    432    79.77   652.97  29.2    432    79.71   -0.1%
+inkling::inkling_fa_prefill_gqa_wmma_kernel    320.34  14.3    432    39.10   320.16  14.3    432    39.08   -0.1%
+inkling::iq_moe_down_wmma_kernel               309.19  13.8    432    37.74   308.79  13.8    432    37.69   -0.1%
+inkling::dense_q8_wmma_kernel                  187.48   8.4    612    22.89   189.17   8.5    612    23.09    0.9%
+inkling::dense_q8_wmma_qkv3_kernel             132.57   5.9    252    16.18   132.27   5.9    252    16.15   -0.2%
+inkling::compute_iq_expert_amax_kernel          60.65   2.7     48     7.40    60.61   2.7     48     7.40   -0.1%
+inkling::inkling_ctrl_down_prefill_wmma_kern    55.76   2.5    432     6.81    55.83   2.5    432     6.82    0.1%
+inkling::iq_moe_combine_sconv_kernel(int con    54.05   2.4    432     6.60    53.23   2.4    432     6.50   -1.5%
+inkling::moe_iq_down_wsum_kernel                51.47   2.3    768     6.28    51.64   2.3    768     6.30    0.3%
+inkling::moe_iq_gate_up_situ_kernel             40.86   1.8    768     4.99    41.14   1.8    768     5.02    0.7%
+inkling::r_prep_reltable_prefill_kernel(floa    38.86   1.7    432     4.74    38.82   1.7    432     4.74   -0.1%
+inkling::repack_iq_blocks_kernel                34.85   1.6     48     4.25    34.78   1.6     48     4.25   -0.2%
+inkling::router_gemm_topk_prefill_wmma_kerne    28.89   1.3    432     3.53    28.82   1.3    432     3.52   -0.3%
+inkling::inkling_mix_dual_2304_kernel           26.43   1.2    216     3.23    26.52   1.2    216     3.24    0.4%
+inkling::qkv_qkvr_prep_fused_decode_kernel      25.99   1.2    768     3.17    26.02   1.2    768     3.18    0.1%
+inkling::inkling_ctrl_apply_prefill_wmma_ker    25.22   1.1    432     3.08    25.18   1.1    432     3.07   -0.2%
+inkling::inkling_mix_2304_kernel                25.16   1.1    432     3.07    25.28   1.1    432     3.09    0.5%
+__amd_rocclr_fillBufferUnAligned                22.68   1.0   1616     2.77    22.43   1.0   1616     2.74   -1.1%
+inkling::inkling_mix_rms_norm_2304_kernel       15.89   0.7    600     1.94    15.91   0.7    600     1.94    0.1%
+inkling::wo_c_fused_kernel                      12.27   0.5    384     1.50    12.21   0.5    384     1.49   -0.5%
+inkling::sconv_kv_dual_prefill_kernel(float     10.95   0.5    432     1.34    10.94   0.5    432     1.34   -0.1%
+inkling::iq_moe_route_kernel(int const*, flo    10.72   0.5    432     1.31    10.67   0.5    432     1.30   -0.5%
+TOTAL GPU kernel time                         2236.45 100.0  15759                      0.00  2235.88           -0.0%
+dispatches: base 15759 patched 15759 | WMMA-class share: base 76.6% patched 76.6%
+moe_gate_up_wmma_kernel: 653.5 -> 653.0 ms (29.2% of prefill -> 29.2%), -0.1%
+moe_down_wmma_kernel: 309.2 -> 308.8 ms (13.8% of prefill -> 13.8%), -0.1%
+

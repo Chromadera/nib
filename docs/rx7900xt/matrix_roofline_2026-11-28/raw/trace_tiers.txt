@@ -1,0 +1,209 @@
+== t_kernel_trace.csv (tr_nvfp4_b0_ub512)
+     768  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,18)  blocks/CU<=2
+     768  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(4096,1)  blocks/CU<=4
+     768  moe_gate_up_wmma         <         64,4,2,64>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     768  moe_down_wmma            <        64,4,2,128>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     640  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(512,48)  blocks/CU<=3
+     320  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,68)  blocks/CU<=2
+     320  dense_q8_wmma_qkv3       <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,68)  blocks/CU<=2
+     128  dense_q8_wmma_qkv3       <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,70)  blocks/CU<=2
+     128  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(256,96)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  moe_gate_up_wmma         <         32,2,4,64>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      48  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+
+== t_kernel_trace.csv (tr_nvfp4_b0_ub1024)
+     384  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4096,18)  blocks/CU<=2
+     384  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(8192,1)  blocks/CU<=4
+     384  moe_gate_up_wmma         <        128,4,2,64>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     384  moe_down_wmma            <       128,4,2,128>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     320  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(1024,48)  blocks/CU<=3
+     160  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     160  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+      64  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,70)  blocks/CU<=1
+      64  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(512,96)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  moe_gate_up_wmma         <         32,2,4,64>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      48  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+
+== t_kernel_trace.csv (tr_nvfp4_b3_ub512)
+     768  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,18)  blocks/CU<=2
+     768  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(4096,1)  blocks/CU<=4
+     768  moe_gate_up_wmma         <         64,2,4,64>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     768  moe_down_wmma            <        64,2,4,128>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     640  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(512,48)  blocks/CU<=3
+     320  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,68)  blocks/CU<=1
+     320  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,68)  blocks/CU<=1
+     128  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,70)  blocks/CU<=1
+     128  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(256,96)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  moe_gate_up_wmma         <         32,2,4,64>  LDS= 20480  VGPR= 168  blk=256  grid=(4608,144)  blocks/CU<=1
+      47  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 160  blk=256  grid=(4608,144)  blocks/CU<=1
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       1  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 168  blk=256  grid=(4608,144)  blocks/CU<=1
+
+== t_kernel_trace.csv (tr_nvfp4_b3_ub1024)
+     384  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,18)  blocks/CU<=1
+     384  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(8192,1)  blocks/CU<=4
+     384  moe_gate_up_wmma         <        128,4,2,64>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     384  moe_down_wmma            <       128,4,2,128>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     320  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(1024,48)  blocks/CU<=3
+     160  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     160  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+      64  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,70)  blocks/CU<=1
+      64  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(512,96)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  moe_gate_up_wmma         <         32,2,4,64>  LDS= 20480  VGPR= 168  blk=256  grid=(4608,144)  blocks/CU<=1
+      47  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 160  blk=256  grid=(4608,144)  blocks/CU<=1
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       1  moe_down_wmma            <        32,2,4,128>  LDS= 20480  VGPR= 168  blk=256  grid=(4608,144)  blocks/CU<=1
+
+== t_kernel_trace.csv (tr_iq3s_b0_ub512)
+     768  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,18)  blocks/CU<=2
+     768  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(4096,1)  blocks/CU<=4
+     720  iq_moe_down_wmma         <(inkling::MoEQuantType)4,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     640  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(512,48)  blocks/CU<=3
+     320  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,68)  blocks/CU<=2
+     320  dense_q8_wmma_qkv3       <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,68)  blocks/CU<=2
+     224  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     160  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,64,4,2>  LDS= 24576  VGPR= 144  blk=256  grid=(4608,192)  blocks/CU<=1
+     128  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     128  dense_q8_wmma_qkv3       <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,70)  blocks/CU<=2
+     128  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(256,96)  blocks/CU<=2
+     112  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,64,4,2>  LDS= 24576  VGPR= 136  blk=256  grid=(4608,192)  blocks/CU<=1
+      96  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      48  iq_moe_down_wmma         <(inkling::MoEQuantType)3,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      45  iq_moe_down_wmma         <(inkling::MoEQuantType)4,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      14  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      10  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       7  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       6  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_down_wmma         <(inkling::MoEQuantType)3,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+
+== t_kernel_trace.csv (tr_iq3s_b0_ub1024)
+     384  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4096,18)  blocks/CU<=2
+     384  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(8192,1)  blocks/CU<=4
+     360  iq_moe_down_wmma         <(inkling::MoEQuantType)4,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     320  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(1024,48)  blocks/CU<=3
+     160  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     160  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     112  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      80  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(4608,192)  blocks/CU<=1
+      64  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      64  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,70)  blocks/CU<=1
+      64  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(512,96)  blocks/CU<=2
+      56  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,128,4,2>  LDS= 32768  VGPR= 184  blk=256  grid=(4608,192)  blocks/CU<=1
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      45  iq_moe_down_wmma         <(inkling::MoEQuantType)4,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      24  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      24  iq_moe_down_wmma         <(inkling::MoEQuantType)3,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      14  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      10  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       7  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       6  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_down_wmma         <(inkling::MoEQuantType)3,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+
+== t_kernel_trace.csv (tr_iq3s_b3_ub512)
+     768  dense_q8_wmma            <        64,128,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(2048,18)  blocks/CU<=2
+     768  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(4096,1)  blocks/CU<=4
+     720  iq_moe_down_wmma         <(inkling::MoEQuantType)4,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     640  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(512,48)  blocks/CU<=3
+     320  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,68)  blocks/CU<=1
+     320  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,68)  blocks/CU<=1
+     224  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     160  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,64,4,2>  LDS= 24576  VGPR= 144  blk=256  grid=(4608,192)  blocks/CU<=1
+     128  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+     128  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(1024,70)  blocks/CU<=1
+     128  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(256,96)  blocks/CU<=2
+     112  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,64,4,2>  LDS= 24576  VGPR= 136  blk=256  grid=(4608,192)  blocks/CU<=1
+      96  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      48  iq_moe_down_wmma         <(inkling::MoEQuantType)3,64,4,2>  LDS= 24576  VGPR= 128  blk=256  grid=(4608,192)  blocks/CU<=2
+      45  iq_moe_down_wmma         <(inkling::MoEQuantType)4,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      14  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      10  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       7  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       6  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_down_wmma         <(inkling::MoEQuantType)3,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+
+== t_kernel_trace.csv (tr_iq3s_b3_ub1024)
+     384  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,18)  blocks/CU<=1
+     384  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(8192,1)  blocks/CU<=4
+     360  iq_moe_down_wmma         <(inkling::MoEQuantType)4,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+     320  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(1024,48)  blocks/CU<=3
+     160  dense_q8_wmma            <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     160  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,68)  blocks/CU<=1
+     112  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      80  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(4608,192)  blocks/CU<=1
+      64  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      64  dense_q8_wmma_qkv3       <       128,128,4,2>  LDS= 32768  VGPR= 192  blk=256  grid=(2048,70)  blocks/CU<=1
+      64  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(512,96)  blocks/CU<=2
+      56  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,128,4,2>  LDS= 32768  VGPR= 184  blk=256  grid=(4608,192)  blocks/CU<=1
+      48  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,36)  blocks/CU<=4
+      48  router_gemm_topk_prefill_wmma <                16>  LDS= 11776  VGPR= 128  blk=128  grid=(512,1)  blocks/CU<=4
+      48  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      45  iq_moe_down_wmma         <(inkling::MoEQuantType)4,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      40  inkling_fa_prefill_gqa_wmma <       6,48,true,1>  LDS= 20992  VGPR= 168  blk= 32  grid=(64,48)  blocks/CU<=3
+      24  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      24  iq_moe_down_wmma         <(inkling::MoEQuantType)3,128,4,2>  LDS= 32768  VGPR= 176  blk=256  grid=(4608,192)  blocks/CU<=1
+      20  dense_q8_wmma            <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      20  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,135)  blocks/CU<=4
+      14  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)10,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+      10  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)11,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)7,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       8  dense_q8_wmma_qkv3       <         16,64,1,4>  LDS= 10240  VGPR= 104  blk=128  grid=(512,137)  blocks/CU<=4
+       8  inkling_fa_prefill_gqa_wmma <     12,48,false,1>  LDS= 27136  VGPR= 200  blk= 32  grid=(32,96)  blocks/CU<=2
+       7  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)9,32,2,4>  LDS= 20480  VGPR= 120  blk=256  grid=(4608,144)  blocks/CU<=2
+       6  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)8,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_gate_up_wmma      <(inkling::MoEQuantType)5,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2
+       3  iq_moe_down_wmma         <(inkling::MoEQuantType)3,32,2,4>  LDS= 20480  VGPR= 104  blk=256  grid=(4608,144)  blocks/CU<=2

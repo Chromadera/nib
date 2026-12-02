@@ -388,7 +388,9 @@ struct TileGemm {
         const int rlow = l16 & 7;
 #pragma unroll
         for (int kc = 0; kc < BK / 16; ++kc) {
+#if defined(__clang_major__) && __clang_major__ < 24
             __builtin_amdgcn_sched_barrier(0);
+#endif
             wmma_hfrag_t af[FM];
 #pragma unroll
             for (int i = 0; i < FM; ++i) {
@@ -396,7 +398,9 @@ struct TileGemm {
             }
 #pragma unroll
             for (int j = 0; j < FN; ++j) {
+#if defined(__clang_major__) && __clang_major__ < 24
                 __builtin_amdgcn_sched_barrier(0);
+#endif
                 const wmma_hfrag_t bf = lds_frag_xor(&sm.b[(b_frag_row(wn, j) + l16) * LDK_XOR], rlow, kc, half_w);
 #pragma unroll
                 for (int i = 0; i < FM; ++i) {
@@ -503,7 +507,9 @@ struct TileGemmMoe {
         const int rlow = l16 & 7;
 #pragma unroll
         for (int kc = 0; kc < BK / 16; ++kc) {
+#if defined(__clang_major__) && __clang_major__ < 24
             __builtin_amdgcn_sched_barrier(0);
+#endif
             wmma_hfrag_t af[FM];
 #pragma unroll
             for (int i = 0; i < FM; ++i) {
@@ -511,11 +517,17 @@ struct TileGemmMoe {
             }
 #pragma unroll
             for (int j = 0; j < FN; ++j) {
+#if defined(__clang_major__) && __clang_major__ < 24
                 __builtin_amdgcn_sched_barrier(0);
+#endif
                 const wmma_hfrag_t bf = lds_frag_xor(&sm.b[(b_frag_row(wn, j) + l16) * LDK_XOR], rlow, kc, half_w);
 #pragma unroll
                 for (int i = 0; i < FM; ++i) {
-                    if (FM == 1 || live[i]) {
+                    // Dead A rows are zero-padded in sm.a by loadA/storeA and epilogue writes are
+                    // guarded by m < mcnt. For BM <= 64 (TM=64 2x4 warps, FM=2), omitting the
+                    // inner per-i branch avoids clang < 24 accumulator live-range splits and VGPR
+                    // spills; BM == 128 keeps per-i dead-row skipping (163 VGPR, 0 spills).
+                    if (FM == 1 || BM <= 64 || live[i]) {
                         acc[i][j] = nib_wmma_f32_16x16x16_f16(af[i], bf, acc[i][j]);
                     }
                 }
@@ -1191,7 +1203,7 @@ void launch_moe_grouped(const ExpertArgs<Fmt> & gu, const ExpertArgs<Fmt> & dn, 
 //             - gate_up: S1_OUT = 64 (BN = 128, 18 N-tiles)
 //             - down   : S2_BN  = 128 (18 N-tiles)
 //   M > 256 : TM = 64 (holds skewed experts <= 64 tokens in 1 M-tile -> zero duplicate weight reads),
-//             8 warps (4 x 2 = 256 threads = 2 * 128), 24,576 B LDS ((64 + 128) * 128 B = 24 KB -> 2 blocks/CU).
+//             8 warps (2 x 4 = 256 threads = 2 * 128), 24,576 B LDS ((64 + 128) * 128 B = 24 KB -> 2 blocks/CU).
 //   M <= 256: TM = 32, 8 warps (2 x 4 = 256 threads = 2 * 128), gate_up S1_OUT = 64 (BN = 128),
 //             down S2_BN = 128 (20,480 B LDS <= 32 KB -> 3 blocks/CU, dead wm warps skip compute).
 template <class Fmt>
@@ -1203,7 +1215,20 @@ void launch_moe_dispatch(const ExpertArgs<Fmt> & gu, const ExpertArgs<Fmt> & dn,
         launch_moe_grouped<MoeCfg<128, 4, 2, 64, 4, 2, 128>, Fmt>(
             gu, dn, X_norm, topk_ids, topk_w, s, Y_out, M, stream, post_conv_w, post_sconv_h, post_res_add);
     } else if (M > 256) {
-        launch_moe_grouped<MoeCfg<64, 4, 2, 64, 4, 2, 128>, Fmt>(
+        // Warp grid 4x2 -> 2x4 at TM=64: each warp gets (FM,FN) = (2,2) instead of (1,4) for both
+        // gate_up and down, so fragment LDS loads per WMMA site drop - dsr_audit measures
+        // 2.94 -> 2.44 for gate_up (128 LDS reads instead of 160 across the same 64 WMMA sites)
+        // and 3.08 -> 2.75 for down. In raw/microbench.txt (FM,FN) = (2,2) is 1,024 B/WMMA
+        // (96.30 TF/s with barrier vs 1,280 B/WMMA / 91.55 TF/s for (1,4); 768 B/WMMA / 108.6 TF/s
+        // is the (2,4) dense 128x128 shape; docs/rx7900xt/matrix_roofline_2026-11-28/NOTES.md §2, §4).
+        // TM, GOUT and the LDS footprint are unchanged; occupancy stays at 2 blocks/CU with 0 spills
+        // on both clang >= 24 (fragment-loop sched_barrier freed) and clang < 24 (fragment-loop
+        // sched_barrier kept and redundant per-row live[i] branch omitted for BM <= 64 in
+        // TileGemmMoe::compute() so clang 22 does not spill VGPRs at FM=2). Measured on clang 24 as
+        // the b0 -> b1 step of the staged A/B ladder, 3 interleaved passes (NOTES.md §6.1):
+        // +0.86/+1.29/+1.16/+1.28% prefill tok/s at pp512/pp1024/pp4096/pp8192, --ubatch 512,
+        // NVFP4 quant. At --ubatch 1024 with a deep prompt the tier is inert (M = 1024 chunks).
+        launch_moe_grouped<MoeCfg<64, 2, 4, 64, 2, 4, 128>, Fmt>(
             gu, dn, X_norm, topk_ids, topk_w, s, Y_out, M, stream, post_conv_w, post_sconv_h, post_res_add);
     } else {
         launch_moe_grouped<MoeCfg<32, 2, 4, 64, 2, 4, 128>, Fmt>(
@@ -1244,6 +1269,10 @@ void launch_soa_q8_gemm_wmma(const SoaQ8Matrix & W, const float * X, float * Y, 
     //     (FM=2, FN=4 -> 0.75 LDS loads/WMMA vs 1.0 for 16-warp 4x4) for M > 512.
     const long long target = 2LL * device_cu_count();
     if (M > 512 && n_blocks(M, N, 128, 128) >= 2 * target) {
+        launch_dense_cfg<128, 128, 4, 2>(W, X, Y, M, stream);
+    } else if (M > 256 && n_blocks(M, N, 128, 128) >= target) {
+        // 8 warps over 128x128 -> (FM,FN) = (2,4) at 2.0 fragment loads per WMMA, where the
+        // microbench measures 102-110 TFLOPS against 92-97 for the (1,4) 64x128 tile below.
         launch_dense_cfg<128, 128, 4, 2>(W, X, Y, M, stream);
     } else if (M > 64 && n_blocks(M, N, 64, 128) >= target) {
         launch_dense_cfg<64, 128, 4, 2>(W, X, Y, M, stream);
@@ -1300,6 +1329,9 @@ void launch_soa_q8_gemm_wmma_qkv3(const SoaQ8Matrix & W0, const float * X0, floa
     }
     const long long target = 2LL * device_cu_count();
     if (M > 512 && n_blocks(M, total_N, 128, 128) >= 2 * target) {
+        launch_qkv3_cfg<128, 128, 4, 2>(a, nseg, stream);
+    } else if (M > 256 && n_blocks(M, total_N, 128, 128) >= target) {
+        // Same 8-warp 128x128 tier that launch_soa_q8_gemm_wmma uses for 256 < M <= 512.
         launch_qkv3_cfg<128, 128, 4, 2>(a, nseg, stream);
     } else if (M > 64 && n_blocks(M, total_N, 64, 128) >= target) {
         launch_qkv3_cfg<64, 128, 4, 2>(a, nseg, stream);
