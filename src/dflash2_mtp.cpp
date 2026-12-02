@@ -14,10 +14,7 @@
 #include <string>
 #include <vector>
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "win_compat.h"
 
 namespace inkling {
 namespace {
@@ -199,16 +196,16 @@ struct Df2MappedFile {
     void * base = nullptr;
 
     bool open(const std::string & path) {
-        const int fd = ::open(path.c_str(), O_RDONLY);
+        const int fd = nib_open(path.c_str(), O_RDONLY);
         if (fd < 0) return false;
-        struct stat st;
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 16) {
-            ::close(fd);
+        nib_stat_t st;
+        if (nib_fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 16) {
+            nib_close(fd);
             return false;
         }
         size = (size_t)st.st_size;
         void * p = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
+        nib_close(fd);
         if (p == MAP_FAILED) return false;
         base = p;
         data = static_cast<const uint8_t *>(p);
@@ -242,8 +239,8 @@ static void * df2_alloc(std::vector<void *> & allocs, size_t bytes, size_t & tot
 }
 
 static std::string resolve_safetensors_path(const std::string & path) {
-    struct stat st;
-    if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+    nib_stat_t st;
+    if (nib_stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
         std::string cand = path;
         if (!cand.empty() && cand.back() != '/') cand.push_back('/');
         cand += "model.safetensors";
@@ -261,30 +258,30 @@ bool DFlash2Drafter::is_dflash2_checkpoint(const std::string & path,
                                            std::string * resolved_safetensors) {
     if (path.empty()) return false;
     const std::string resolved = resolve_safetensors_path(path);
-    const int fd = ::open(resolved.c_str(), O_RDONLY);
+    const int fd = nib_open(resolved.c_str(), O_RDONLY);
     if (fd < 0) return false;
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 16) {
-        ::close(fd);
+    nib_stat_t st;
+    if (nib_fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 16) {
+        nib_close(fd);
         return false;
     }
     uint64_t hlen = 0;
-    if (::read(fd, &hlen, 8) != 8 || hlen < 2 || hlen > 16ull * 1024 * 1024 ||
+    if (nib_read(fd, &hlen, 8) != 8 || hlen < 2 || hlen > 16ull * 1024 * 1024 ||
         hlen > (uint64_t)st.st_size - 8) {
-        ::close(fd);
+        nib_close(fd);
         return false;
     }
     std::string header((size_t)hlen, '\0');
     size_t got = 0;
     while (got < (size_t)hlen) {
-        const ssize_t n = ::read(fd, &header[got], (size_t)hlen - got);
+        const ssize_t n = nib_read(fd, &header[got], (size_t)hlen - got);
         if (n <= 0) {
-            ::close(fd);
+            nib_close(fd);
             return false;
         }
         got += (size_t)n;
     }
-    ::close(fd);
+    nib_close(fd);
 
     const bool has_selector = header.find("\"candidate_selector.hidden_projection.weight\"") != std::string::npos;
     const bool has_conv     = header.find("\"layers.0.attention_conv.base_kernel\"") != std::string::npos;

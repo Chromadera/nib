@@ -22,12 +22,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "win_compat.h"
 #include <unordered_map>
 #include <vector>
 
@@ -620,19 +617,19 @@ bool load_inkling_gguf(
     const auto t_start = std::chrono::steady_clock::now();
 
     // ---- open + mmap --------------------------------------------------------
-    int fd = ::open(path.c_str(), O_RDONLY);
+    int fd = nib_open(path.c_str(), O_RDONLY);
     if (fd < 0) {
         throw std::runtime_error("cannot open model: " + path);
     }
-    struct stat st {};
-    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd);
+    nib_stat_t st {};
+    if (nib_fstat(fd, &st) != 0 || st.st_size <= 0) {
+        nib_close(fd);
         throw std::runtime_error("cannot stat model: " + path);
     }
     const size_t file_size = static_cast<size_t>(st.st_size);
     void * map = ::mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (map == MAP_FAILED) {
-        ::close(fd);
+        nib_close(fd);
         throw std::runtime_error("mmap failed for " + path);
     }
 
@@ -640,7 +637,7 @@ bool load_inkling_gguf(
 
     auto munmap_guard = [&]() {
         ::munmap(map, file_size);
-        ::close(fd);
+        nib_close(fd);
     };
 
     // Declared outside the try so the catch path can release them on failure.
@@ -1278,24 +1275,24 @@ bool load_inkling_gguf(
 // ============================================================================
 size_t estimate_gguf_gpu_weight_bytes(const std::string & path, bool tok_embd_host)
 {
-    int fd = ::open(path.c_str(), O_RDONLY);
+    int fd = nib_open(path.c_str(), O_RDONLY);
     if (fd < 0) return 0;
-    struct stat st {};
-    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd);
+    nib_stat_t st {};
+    if (nib_fstat(fd, &st) != 0 || st.st_size <= 0) {
+        nib_close(fd);
         return 0;
     }
     const size_t file_size = static_cast<size_t>(st.st_size);
     void * map = ::mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
+    nib_close(fd);
     if (map == MAP_FAILED) return 0;
 
     const char * prism_ov = std::getenv("INKLING_PRISM_OVERLAY");
     const bool has_prism = (prism_ov != nullptr && prism_ov[0] != '\0');
     size_t prism_vram_bytes = 0;
     if (has_prism) {
-        struct stat pst {};
-        if (::stat(prism_ov, &pst) == 0 && pst.st_size > 0) {
+        nib_stat_t pst {};
+        if (nib_stat(prism_ov, &pst) == 0 && pst.st_size > 0) {
             int vram_exp = N_EXPERT;
             if (const char * ve = std::getenv("INKLING_PRISM_VRAM_EXPERTS")) {
                 if (ve[0] != '\0') vram_exp = std::atoi(ve);

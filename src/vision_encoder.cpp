@@ -19,15 +19,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <dlfcn.h>
-#include <fcntl.h>
+#include "win_compat.h"
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 #include <unordered_map>
 #include <vector>
 
@@ -216,16 +215,16 @@ bool VisionEncoder::init(const std::string & mmproj_path, hipStream_t stream) {
     stream_ = stream;
     const auto t0 = std::chrono::steady_clock::now();
 
-    int fd = ::open(mmproj_path.c_str(), O_RDONLY);
+    int fd = nib_open(mmproj_path.c_str(), O_RDONLY);
     if (fd < 0) {
         std::fprintf(stderr, "[vision] failed to open %s\n", mmproj_path.c_str());
         return false;
     }
-    struct stat st {};
-    if (::fstat(fd, &st) != 0) { ::close(fd); return false; }
+    nib_stat_t st {};
+    if (nib_fstat(fd, &st) != 0) { nib_close(fd); return false; }
     const size_t file_size = (size_t)st.st_size;
     void * map = ::mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
+    nib_close(fd);
     if (map == MAP_FAILED) {
         std::fprintf(stderr, "[vision] mmap failed for %s\n", mmproj_path.c_str());
         return false;
@@ -624,6 +623,21 @@ static bool decode_webp_rgb(const uint8_t * data, size_t len,
         std::lock_guard<std::mutex> lk(mu);
         if (!tried) {
             tried = true;
+#ifdef _WIN32
+            const char * names[] = { "libwebp.dll", "webp.dll" };
+            for (const char * nm : names) {
+                HMODULE h = LoadLibraryA(nm);
+                if (!h) continue;
+                auto dec = reinterpret_cast<WebPDecodeRGBFn>(GetProcAddress(h, "WebPDecodeRGB"));
+                auto fr  = reinterpret_cast<WebPFreeFn>(GetProcAddress(h, "WebPFree"));
+                if (dec && fr) {
+                    fn_decode = dec;
+                    fn_free   = fr;
+                    break;
+                }
+                FreeLibrary(h);
+            }
+#else
             const char * names[] = { "libwebp.so.7", "libwebp.so.6", "libwebp.so" };
             for (const char * nm : names) {
                 void * h = dlopen(nm, RTLD_LAZY | RTLD_LOCAL);
@@ -637,6 +651,7 @@ static bool decode_webp_rgb(const uint8_t * data, size_t len,
                 }
                 dlclose(h);
             }
+#endif
         }
     }
     if (!fn_decode || !fn_free) {

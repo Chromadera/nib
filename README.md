@@ -180,6 +180,29 @@ Full breakdown (including MRCR per-bin heatmap, `nexusraven_api_eval`, `docvqa`,
 
 > **ROCm / Compiler note:** Zero-spill, zero-stub builds (`./scripts/spill_audit.sh` passing across all 24 kernel objects: 0 SGPR/VGPR spills, 0 private bytes, 0 hollow stubs) are verified on both **HIP 7.16 / AMD clang 24** and stable **ROCm 7.2.4 / AMD clang 22** (on Ubuntu 24.04 ROCm 7.2.4 PIE toolchains, pass `-DCMAKE_EXE_LINKER_FLAGS="-no-pie"` if clang emits non-PIE HIP host stubs).
 
+### Windows (native, ROCm 10.x)
+
+Windows is supported natively (no WSL2 needed). Requirements:
+- CMake ≥ 3.21 + Ninja, and a Windows x64 clang toolchain with the MSVC ABI (Windows SDK + MSVC CRT installed)
+- ROCm 10.x for Windows ships as pip wheels or a tarball - there is no system installer. Point `ROCM_PATH` (or `HIP_PATH`) at the tree root: a pip/venv install exposes the toolchain at `<venv>\Lib\site-packages\_rocm_sdk_devel` (`<root>/lib/llvm/bin/clang++.exe`), a tarball extracts to any directory with the same layout, and legacy HIP SDK 7.x installs (`<root>/bin/hipcc.exe`) are also detected
+
+```powershell
+py -m venv C:\rocm-venv
+C:\rocm-venv\Scripts\Activate.ps1
+pip install cmake ninja intel-openmp
+pip install "rocm[libraries,devel,device-gfx1100]" --index-url https://stable.repo.amd.com/rocm/whl-next/
+rocm-sdk init
+$env:ROCM_PATH = "C:\rocm-venv\Lib\site-packages\_rocm_sdk_devel"
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGPU_TARGET=gfx1100
+cmake --build build -j
+.\build\nib.exe --version
+```
+
+Implementation notes:
+- HIP sources compile with the tree's clang++ via `-x hip`; device bitcode is passed explicitly with `--rocm-device-lib-path` because the Windows clang driver heuristic does not find it. Linking uses `-fuse-ld=lld --hip-link` plus `clang_rt.builtins-x86_64.lib` (fp16 conversion helpers).
+- POSIX file I/O (`open`/`stat`/`mmap`) is shimmed in `include/win_compat.h`; the HTTP server uses an in-file Winsock layer (`server.cpp`); `/proc/self/exe` falls back to `GetModuleFileNameA`; the optional WebP decoder probes `libwebp.dll` instead of `libwebp.so`.
+- `scripts/spill_audit.sh` is a bash audit tool (not part of the build); run it under WSL2 or git-bash if needed - the LLVM tools it uses ship in the ROCm tree.
+
 ### Compile & Spill Audit
 ```bash
 # RDNA3 (default: gfx1100; use -DGPU_TARGET=gfx1101 for RX 7800 XT)

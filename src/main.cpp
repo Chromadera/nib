@@ -16,7 +16,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
-#include <sys/stat.h>
+#include "win_compat.h"
 #include <vector>
 
 using namespace inkling;
@@ -176,8 +176,8 @@ constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 constexpr double kMiB = 1024.0 * 1024.0;
 
 static size_t file_size_or_zero(const std::string & p) {
-    struct stat st;
-    if (p.empty() || ::stat(p.c_str(), &st) != 0 || st.st_size <= 0) return 0;
+    nib_stat_t st;
+    if (p.empty() || nib_stat(p.c_str(), &st) != 0 || st.st_size <= 0) return 0;
     return (size_t)st.st_size;
 }
 

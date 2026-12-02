@@ -10,10 +10,7 @@
 #include <cstring>
 #include <stdexcept>
 
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "win_compat.h"
 
 namespace inkling {
 namespace {
@@ -144,13 +141,13 @@ struct MappedFile {
     void * base = nullptr;
 
     bool open(const std::string & path) {
-        const int fd = ::open(path.c_str(), O_RDONLY);
+        const int fd = nib_open(path.c_str(), O_RDONLY);
         if (fd < 0) return false;
-        struct stat st;
-        if (fstat(fd, &st) != 0 || st.st_size <= 16) { ::close(fd); return false; }
+        nib_stat_t st;
+        if (nib_fstat(fd, &st) != 0 || st.st_size <= 16) { nib_close(fd); return false; }
         size = (size_t)st.st_size;
         void * p = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
+        nib_close(fd);
         if (p == MAP_FAILED) return false;
         base = p;
         data = static_cast<const uint8_t *>(p);
@@ -398,12 +395,22 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
                 candidates.push_back(mtp_dir + "draft_shortlist.bin");
                 candidates.push_back("models/draft_shortlist.bin");
 
+#ifdef _WIN32
+                char exe_buf[4096];
+                const DWORD exe_len = GetModuleFileNameA(nullptr, exe_buf,
+                                                         (DWORD)sizeof(exe_buf) - 1);
+                if (exe_len > 0) {
+                    exe_buf[exe_len] = '\0';
+                    const std::string exe_path(exe_buf);
+                    const size_t eslash = exe_path.find_last_of("/\\");
+#else
                 char exe_buf[4096];
                 const ssize_t exe_len = ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
                 if (exe_len > 0) {
                     exe_buf[exe_len] = '\0';
                     const std::string exe_path(exe_buf);
                     const size_t eslash = exe_path.find_last_of('/');
+#endif
                     if (eslash != std::string::npos) {
                         const std::string exe_dir = exe_path.substr(0, eslash + 1);
                         candidates.push_back(exe_dir + "draft_shortlist.bin");
