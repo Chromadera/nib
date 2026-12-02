@@ -218,6 +218,15 @@ set_target_properties(nib PROPERTIES
     INSTALL_RPATH "${ROCM_PATH}/lib"
 )
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_json_constraint.cpp")
+    # Plain C++17, no HIP: the JSON pushdown automaton is pure logic.
+    enable_testing()
+    add_executable(nib_json_constraint_test tests/test_json_constraint.cpp)
+    target_compile_features(nib_json_constraint_test PRIVATE cxx_std_17)
+    target_compile_options(nib_json_constraint_test PRIVATE -O2 -Wall -Wextra)
+    add_test(NAME json_constraint COMMAND nib_json_constraint_test)
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna_kernels.hip")
     # tests/test_rdna4_fp8.hip (RDNA4 FP8 suites 10-11) is included by test_rdna_kernels.hip.
     add_hip_object(test_rdna_kernels "tests/test_rdna_kernels.hip"
