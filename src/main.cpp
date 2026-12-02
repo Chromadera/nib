@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <numeric>
 #include <sstream>
@@ -807,27 +808,35 @@ int run_selftest_fp8_prefill(InklingEngine & eng, int32_t min_m) {
     return pass ? 0 : 1;
 }
 
-// Host-RAM prompt cache gate: a slot snapshot restored into a dirty slot must continue
-// exactly like a cold prefill of the same prompt on that slot.  The prompt is longer than
-// the SWA ring when the slot allows it (exercises ring wrap), and the reference cold run is
-// repeated once as a determinism control: the restored run may not drift more than two
-// cold runs drift from each other (0 on a deterministic build).  Covers slot 0 -> slot 0
-// and, with --slots >= 2, slot 0 -> last slot (cross-slot restore).
+// Host-RAM prompt cache gate.  Every restored state must continue exactly like a cold
+// prefill of the same tokens on that slot.  The reference cold run is repeated once as a
+// determinism control: a restored run may not drift more than two cold runs drift from
+// each other (0 on a deterministic build).  The prompt is longer than the SWA ring when
+// the slot allows it (ring wrap), and the generated tail written after the prompt end is
+// longer than the ring slack (swa_cap - SWA_WINDOW) so it overwrites ring rows the
+// prompt end still needs.  Cases, for slot 0 and (with --slots >= 2) the last slot:
+//   full     : snapshot of prompt+tail taken on s0, restored into a dirty slot
+//   rewind   : in-place rewind of prompt+tail to the prompt-end ring checkpoint
+//   at-prompt: the s0 snapshot restored at its attached prompt-end ring (tail dropped)
 int run_selftest_slot_snapshot(InklingEngine & eng) {
     const int n_slots = eng.num_slots();
     const int dst = n_slots - 1;
     eng.reset_state();
     const int lim = std::min(eng.slot_ctx_limit(0, 1), eng.slot_ctx_limit(dst, 1));
-    const int L = std::min(1800, lim - 64);
-    if (L < 64) {
+    const int L = std::min(1800, (lim - 64) * 2 / 3);
+    const int G = std::min(640, lim - 64 - L);
+    if (L < 64 || G < 1) {
         std::printf("[selftest] slot snapshot gate: SKIP (slot context %d too small)\n", lim);
         return 0;
     }
     uint32_t lcg = 0x9e3779b9u;
     auto next_tok = [&]() { lcg = lcg * 1664525u + 1013904223u; return (int32_t)(1000 + (lcg >> 8) % 150000); };
-    std::vector<int32_t> prompt((size_t)L), junk((size_t)(L / 2));
+    std::vector<int32_t> prompt((size_t)L), tail((size_t)G), junk((size_t)(L / 2));
     for (auto & t : prompt) t = next_tok();
+    for (auto & t : tail) t = next_tok();
     for (auto & t : junk) t = next_tok();
+    std::vector<int32_t> full = prompt;
+    full.insert(full.end(), tail.begin(), tail.end());
     const int n_dec = 8;
     const int32_t probe = 77;
 
@@ -854,48 +863,77 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
         for (size_t i = 0; i < a.size() && i < b.size(); ++i) m = std::max(m, std::fabs((double)a[i] - (double)b[i]));
         return (a.size() == b.size()) ? m : 1e30;
     };
+    using clk = std::chrono::steady_clock;
+    auto ms_since = [](clk::time_point t) {
+        return std::chrono::duration<double, std::milli>(clk::now() - t).count();
+    };
 
-    // Snapshot of `prompt` taken on slot 0.
+    // s0: prompt -> prompt-end ring -> tail -> full snapshot (+ the prompt-end ring attached).
     InklingEngine::SlotSnapshot snap;
     eng.reset_slot(0, 1);
-    if (!prefill(0, prompt)) {
-        std::printf("[selftest] slot snapshot gate: FAIL (prefill failed)\n");
+    bool ok0 = prefill(0, prompt);
+    auto t0 = clk::now();
+    ok0 = ok0 && eng.save_slot_ring(0, snap.prompt_ring);
+    const double ring_ms = ms_since(t0);
+    ok0 = ok0 && prefill(0, tail);
+    InklingEngine::SlotRingState pring = std::move(snap.prompt_ring);
+    t0 = clk::now();
+    ok0 = ok0 && eng.save_slot_snapshot(0, snap);
+    const double save_ms = ms_since(t0);
+    if (!ok0 || snap.pos != L + G || snap.bytes() != eng.slot_snapshot_bytes(L + G) ||
+        pring.pos != L || pring.bytes != eng.slot_ring_bytes(L)) {
+        std::printf("[selftest] slot snapshot gate: FAIL (prefill / save)\n");
         return 1;
     }
-    auto t0 = std::chrono::steady_clock::now();
-    const bool saved = eng.save_slot_snapshot(0, snap);
-    const double save_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (!saved || snap.bytes != eng.slot_snapshot_bytes(L)) {
-        std::printf("[selftest] slot snapshot gate: FAIL (save_slot_snapshot)\n");
-        return 1;
-    }
+    snap.prompt_ring = std::move(pring);
+    std::printf("[selftest] slot snapshot: %d+%d tok, snapshot %.1f MiB in %.1f ms, prompt-end ring %.1f MiB in %.1f ms\n",
+                L, G, (double)(snap.bytes() - snap.prompt_ring.bytes) / (1024.0 * 1024.0), save_ms,
+                (double)snap.prompt_ring.bytes / (1024.0 * 1024.0), ring_ms);
+
+    // Runs cold(ref) twice, then `restore` (which must leave the slot at ref.size()),
+    // and compares the next n_dec greedy steps.
+    auto run_case = [&](const char * label, int slot, const std::vector<int32_t> & ref,
+                        const std::function<bool()> & restore) {
+        std::vector<float> ref_a, ref_b, got;
+        std::vector<int32_t> seq_a, seq_b, seq_got;
+        bool ok = true;
+        eng.reset_slot(slot, 1);
+        ok = ok && prefill(slot, ref) && decode_seq(slot, ref_a, seq_a);
+        eng.reset_slot(slot, 1);
+        ok = ok && prefill(slot, ref) && decode_seq(slot, ref_b, seq_b);
+        const auto tr = clk::now();
+        ok = ok && restore();
+        const double rest_ms = ms_since(tr);
+        ok = ok && eng.slot_pos(slot) == (int32_t)ref.size() && decode_seq(slot, got, seq_got);
+        const double noise = ok ? max_diff(ref_a, ref_b) : 0.0;
+        const double diff  = ok ? max_diff(ref_a, got) : 0.0;
+        const bool pass = ok && seq_got == seq_a && diff <= noise;
+        std::printf("[SELFTEST] Slot snapshot %-9s -> s%d (%zu tok, restore %.1f ms): "
+                    "%d-step greedy %s | max_diff=%.3g (cold-vs-cold %.3g)%s -> %s\n",
+                    label, slot, ref.size(), rest_ms, n_dec,
+                    (ok && seq_got == seq_a) ? "match" : "MISMATCH", diff, noise,
+                    (ok && diff == 0.0) ? " bit-exact" : "", pass ? "PASS" : "FAIL");
+        return pass ? 0 : 1;
+    };
 
     int failures = 0;
     std::vector<int> targets = { 0 };
     if (dst != 0) targets.push_back(dst);
     for (int slot : targets) {
-        std::vector<float> ref_a, ref_b, got;
-        std::vector<int32_t> seq_a, seq_b, seq_got;
-        bool ok = true;
-        eng.reset_slot(slot, 1);
-        ok = ok && prefill(slot, prompt) && decode_seq(slot, ref_a, seq_a);
-        eng.reset_slot(slot, 1);
-        ok = ok && prefill(slot, prompt) && decode_seq(slot, ref_b, seq_b);
-        eng.reset_slot(slot, 1);
-        ok = ok && prefill(slot, junk);   // dirty the slot before restoring over it
-        t0 = std::chrono::steady_clock::now();
-        const bool restored = ok && eng.restore_slot_snapshot(slot, 1, snap);
-        const double rest_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        ok = restored && eng.slot_pos(slot) == L && decode_seq(slot, got, seq_got);
-        const double noise = ok ? max_diff(ref_a, ref_b) : 0.0;
-        const double diff  = ok ? max_diff(ref_a, got) : 0.0;
-        const bool pass = ok && seq_got == seq_a && diff <= noise;
-        std::printf("[SELFTEST] Slot snapshot s0 -> s%d (%d tok, %.1f MiB, save %.1f ms, restore %.1f ms): "
-                    "%d-step greedy %s | max_diff=%.3g (cold-vs-cold %.3g)%s -> %s\n",
-                    slot, L, (double)snap.bytes / (1024.0 * 1024.0), save_ms, rest_ms, n_dec,
-                    (ok && seq_got == seq_a) ? "match" : "MISMATCH", diff, noise,
-                    (ok && diff == 0.0) ? " bit-exact" : "", pass ? "PASS" : "FAIL");
-        if (!pass) ++failures;
+        failures += run_case("full", slot, full, [&]() {
+            eng.reset_slot(slot, 1);
+            return prefill(slot, junk) && eng.restore_slot_snapshot(slot, 1, snap); // over a dirty slot
+        });
+        failures += run_case("rewind", slot, prompt, [&]() {
+            InklingEngine::SlotRingState r;
+            eng.reset_slot(slot, 1);
+            return prefill(slot, prompt) && eng.save_slot_ring(slot, r) && prefill(slot, tail) &&
+                   eng.rewind_slot_to_ring(slot, r);
+        });
+        failures += run_case("at-prompt", slot, prompt, [&]() {
+            eng.reset_slot(slot, 1);
+            return prefill(slot, junk) && eng.restore_slot_snapshot(slot, 1, snap, /*at_prompt=*/true);
+        });
     }
     eng.reset_state();
     return failures;

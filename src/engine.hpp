@@ -226,44 +226,59 @@ public:
     bool decode_batch(const int32_t * slots, const int32_t * token_ids, int batch_size,
                       int32_t * out_argmax, float * out_logits_buf = nullptr);
 
-    // Host-RAM snapshot of slot 0's mutable non-Global state (40 SWA rings +
-    // 48 short-conv histories) at a prompt boundary. Zero extra VRAM.
-    // Global KV [0..pos) is immutable during subsequent slot-0 decode, so
-    // restore rewinds Global k_pos to `pos`, recomputes the partial Quest
-    // boundary page (if sparse_pages > 0), and uploads SWA + short-conv.
-    struct Slot0Checkpoint {
-        int32_t pos = 0;
-        int32_t swa_cap = 0;
-        KVType  kv_type = KV_Q8_0;
-        std::vector<uint8_t> swa_blob;   // packed SWA slots: k_qs, k_d, v_qs, v_d, k_pos
-        std::vector<float>   sconv_blob; // packed sconv_slots_[0..N_LAYER_SLOTS-1].hist
-    };
-    bool save_slot0_checkpoint(Slot0Checkpoint & out) const;
-    bool restore_slot0_checkpoint(const Slot0Checkpoint & ckpt);
-
-    // Full host-RAM snapshot of ONE slot's sequence state at slot_pos(slot):
-    //   - Global KV rows [0, pos) of the 8 Global layer slots (k_qs, k_d, v_qs, v_d, k_pos)
-    //   - SWA ring rows [0, min(pos, swa_cap)) of the 40 SWA layer slots (ring index = pos % swa_cap)
-    //   - the 48 short-conv histories
-    // Unlike Slot0Checkpoint it does not depend on anything staying resident in VRAM,
-    // so it survives the slot being reused by another conversation and can be restored
-    // into ANY slot (Global KV / k_pos are slot-local; the Quest page metadata is
-    // recomputed for the destination slot on restore).  Used by the server's
-    // host-RAM prompt cache (--cache-ram).
-    struct SlotSnapshot {
+    // Host-RAM copy of ONE slot's mutable non-Global state at `pos` (a prompt
+    // boundary): the 40 SWA ring buffers (rows [0, min(pos, swa_cap))) and the 48
+    // short-conv histories.  Zero extra VRAM.  Global KV rows [0, pos) are never
+    // rewritten while the slot keeps decoding past `pos`, so this is all that is
+    // needed to rewind the slot to `pos` in place (prompt-end checkpoint), or to
+    // rebuild the slot at `pos` from a host snapshot's Global rows.
+    struct SlotRingState {
         int32_t pos      = 0;
         int32_t swa_cap  = 0;
         int32_t swa_rows = 0;
         KVType  kv_type  = KV_Q8_0;
         size_t  bytes    = 0;
-        std::unique_ptr<uint8_t[]> data; // default-initialised (no zero-fill of multi-GiB blobs)
+        std::unique_ptr<uint8_t[]> data; // default-initialised
+        bool valid() const { return data != nullptr && pos > 0; }
+        void clear() { data.reset(); bytes = 0; pos = 0; swa_rows = 0; }
     };
-    // Host bytes a snapshot of a `pos`-token sequence takes with this engine's config.
+    size_t slot_ring_bytes(int32_t pos) const;
+    // Copies slot `slot`'s SWA rings + short-conv histories at its current position.
+    // Reuses out.data when the size matches (no per-prompt reallocation).
+    bool save_slot_ring(int slot, SlotRingState & out) const;
+    // In-place rewind of `slot` from slot_pos(slot) >= r.pos back to r.pos: clears
+    // Global k_pos [r.pos, old), recomputes the partial Quest boundary page (if
+    // sparse_pages > 0) and uploads the SWA rings + short-conv histories.
+    // The Global rows [0, r.pos) must still be the ones r was taken with.
+    bool rewind_slot_to_ring(int slot, const SlotRingState & r);
+
+    // Full host-RAM snapshot of ONE slot's sequence state at slot_pos(slot):
+    //   - Global KV rows [0, pos) of the 8 Global layer slots (k_qs, k_d, v_qs, v_d, k_pos)
+    //   - `ring`: SWA rings + short-conv histories at pos
+    //   - optionally `prompt_ring`: the same at an earlier prompt boundary P < pos
+    //     (attached by the caller), so the snapshot can also be restored at P —
+    //     e.g. when the next request drops the reasoning generated after P.
+    // It does not depend on anything staying resident in VRAM, so it survives the
+    // slot being reused by another conversation and can be restored into ANY slot
+    // (Global KV / k_pos are slot-local; the Quest page metadata is recomputed for
+    // the destination slot on restore).  Used by the host-RAM prompt cache (--cache-ram).
+    struct SlotSnapshot {
+        int32_t pos          = 0;
+        KVType  kv_type      = KV_Q8_0;
+        size_t  global_bytes = 0;
+        std::unique_ptr<uint8_t[]> global; // default-initialised (no zero-fill of multi-GiB blobs)
+        SlotRingState ring;
+        SlotRingState prompt_ring;
+        size_t bytes() const { return global_bytes + ring.bytes + prompt_ring.bytes; }
+    };
+    // Host bytes of a `pos`-token snapshot (Global rows + one ring) with this config.
     size_t slot_snapshot_bytes(int32_t pos) const;
     bool save_slot_snapshot(int slot, SlotSnapshot & out) const;
-    // Resets `slot` to `span` segments and loads `snap` into it.  Fails (leaving the
-    // slot reset) if the snapshot does not match the KV config or does not fit the span.
-    bool restore_slot_snapshot(int slot, int span, const SlotSnapshot & snap);
+    // Resets `slot` to `span` segments and loads `snap` into it at snap.pos, or at
+    // snap.prompt_ring.pos when `at_prompt` (requires a valid prompt_ring).  Fails
+    // (leaving the slot reset) if the snapshot does not match the KV config or does
+    // not fit the span.
+    bool restore_slot_snapshot(int slot, int span, const SlotSnapshot & snap, bool at_prompt = false);
 
     // ========================================================================
     // Step 8A: DSpark MTP speculative decoding support
