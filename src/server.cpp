@@ -1873,6 +1873,18 @@ public:
                 << ",\"evictions\":" << hc_evictions_.load(std::memory_order_relaxed)
                 << ",\"failures\":" << hc_failures_.load(std::memory_order_relaxed)
                 << ",\"prompt_end_hits\":" << hc_prompt_hits_.load(std::memory_order_relaxed)
+                << ",\"shadow_mib\":" << ((double)hc_shadow_bytes_pub_.load(std::memory_order_relaxed) / (1024.0 * 1024.0))
+                << ",\"incremental_offloads\":" << hc_incremental_.load(std::memory_order_relaxed)
+                << ",\"offload_ms_avg\":"
+                << (hc_offloads_.load(std::memory_order_relaxed) > 0
+                        ? (double)hc_offload_us_.load(std::memory_order_relaxed) / 1000.0 /
+                              (double)hc_offloads_.load(std::memory_order_relaxed)
+                        : 0.0)
+                << ",\"restore_ms_avg\":"
+                << (hc_hits_.load(std::memory_order_relaxed) > 0
+                        ? (double)hc_restore_us_.load(std::memory_order_relaxed) / 1000.0 /
+                              (double)hc_hits_.load(std::memory_order_relaxed)
+                        : 0.0)
                 << ",\"checkpoint_mib\":" << ((double)ckpt_bytes_pub_.load(std::memory_order_relaxed) / (1024.0 * 1024.0))
                 << ",\"checkpoint_saves\":" << ckpt_saves_.load(std::memory_order_relaxed)
                 << ",\"checkpoint_save_ms_avg\":"
@@ -2412,6 +2424,7 @@ private:
     }
 
     void clear_slot_cache(int c) {
+        drop_shadow(c); // the VRAM rows it mirrors are about to change
         slot_mm_prologue_[c].clear();
         slot_cached_toks_[c].clear();
         slot_cache_valid_[c] = false;
@@ -2429,11 +2442,52 @@ private:
     void host_cache_publish() {
         hc_bytes_pub_.store(host_cache_bytes_, std::memory_order_relaxed);
         hc_entries_pub_.store(host_cache_.size(), std::memory_order_relaxed);
+        hc_shadow_bytes_pub_.store(shadow_bytes_, std::memory_order_relaxed);
+    }
+
+    // ---- Shadows: host Global rows of a restored conversation kept per slot ------
+    // After a restore, the entry's Global KV chunks stay with the slot.  While the
+    // slot keeps that conversation, VRAM rows [0, valid) never change (decode only
+    // appends), so the next offload copies only the rows after `valid`.  Any event
+    // that can rewrite those rows drops the shadow: clear_slot_cache() (slot reset,
+    // overlap invalidation, reuse), a checkpoint rewind trims `valid`.  Shadows count
+    // against --cache-ram and are dropped after the entries when room is needed.
+    InklingEngine::GlobalRows take_shadow(int c, int32_t * valid) {
+        SlotShadow & sh = shadow_[c];
+        *valid = sh.valid;
+        const size_t b = sh.rows.bytes();
+        host_cache_bytes_ -= std::min(host_cache_bytes_, b);
+        shadow_bytes_ -= std::min(shadow_bytes_, b);
+        InklingEngine::GlobalRows out = std::move(sh.rows);
+        sh.rows.clear();
+        sh.valid = 0;
+        sh.pro.clear();
+        sh.toks.clear();
+        host_cache_publish();
+        return out;
+    }
+
+    void drop_shadow(int c) {
+        if (shadow_[c].rows.chunks.empty() && shadow_[c].valid == 0) return;
+        int32_t v = 0;
+        (void)take_shadow(c, &v);
+    }
+
+    // Trims slot c's shadow to its first `rows` positions (checkpoint rewind).
+    void trim_shadow(int c, int64_t rows) {
+        SlotShadow & sh = shadow_[c];
+        if (sh.rows.chunks.empty() || sh.valid <= rows) return;
+        const int64_t pro_total = prefix_total_tokens(sh.pro, {});
+        if (rows < pro_total) { drop_shadow(c); return; }
+        sh.toks.resize((size_t)(rows - pro_total));
+        sh.valid = (int32_t)rows;
     }
 
     void clear_host_cache() {
+        for (int c = 0; c < MAX_CONCURRENT_SLOTS; ++c) drop_shadow(c);
         host_cache_.clear();
         host_cache_bytes_ = 0;
+        shadow_bytes_ = 0;
         host_cache_publish();
     }
 
@@ -2486,6 +2540,17 @@ private:
             (void)host_cache_take(lru);
             hc_evictions_.fetch_add(1, std::memory_order_relaxed);
         }
+        // Then the shadows of conversations still in VRAM (least recently used slot first):
+        // losing one only makes that slot's next offload a full copy.
+        while (host_cache_bytes_ + bytes > cfg_.cache_ram_bytes) {
+            int victim = -1;
+            for (int k = 0; k < MAX_CONCURRENT_SLOTS; ++k) {
+                if (shadow_[k].rows.chunks.empty()) continue;
+                if (victim < 0 || slot_last_used_[k] < slot_last_used_[victim]) victim = k;
+            }
+            if (victim < 0) break;
+            drop_shadow(victim);
+        }
     }
 
     // Copies slot c's valid VRAM prefix cache into host RAM (before it is overwritten).
@@ -2504,10 +2569,19 @@ private:
         if (with_prompt && bytes + k.ring.bytes > cfg_.cache_ram_bytes) with_prompt = false;
         if (with_prompt) bytes += k.ring.bytes;
 
+        // Incremental: reuse the host copy this conversation was restored from, when
+        // the slot still holds that conversation (its key extends the shadow's key).
+        int32_t reuse_rows = 0;
+        const bool reuse_ok = !shadow_[c].rows.chunks.empty() && shadow_[c].valid > 0 &&
+                              cache_key_is_prefix(shadow_[c].pro, shadow_[c].toks,
+                                                  slot_mm_prologue_[c], slot_cached_toks_[c]);
+        InklingEngine::GlobalRows reuse = take_shadow(c, &reuse_rows); // detached: not evictable below
+        if (!reuse_ok) { reuse.clear(); reuse_rows = 0; }
+
         host_cache_make_room(slot_mm_prologue_[c], slot_cached_toks_[c], bytes);
         auto e = std::make_unique<HostCacheEntry>();
         const auto t0 = std::chrono::steady_clock::now();
-        if (!eng_.save_slot_snapshot(c, e->snap)) {
+        if (!eng_.save_slot_snapshot(c, e->snap, &reuse, reuse_rows)) {
             hc_failures_.fetch_add(1, std::memory_order_relaxed);
             add_log("WARN", "Host cache: snapshot of slot s" + std::to_string(c) + " failed (host OOM?)");
             return;
@@ -2532,10 +2606,13 @@ private:
         host_cache_.push_back(std::move(e));
         host_cache_publish();
         hc_offloads_.fetch_add(1, std::memory_order_relaxed);
-        char buf[224];
+        hc_offload_us_.fetch_add((uint64_t)(ms * 1000.0), std::memory_order_relaxed);
+        if (reuse_rows > 0) hc_incremental_.fetch_add(1, std::memory_order_relaxed);
+        const int64_t copied = total - std::min<int64_t>(total, reuse_rows);
+        char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "Host cache: offloaded slot s%d (%lld tok, prompt end %lld, %.1f MiB) in %.1f ms [%zu entries, %.1f / %.1f MiB]",
-                      c, (long long)total, (long long)host_cache_.back()->prompt_total,
+                      "Host cache: offloaded slot s%d (%lld tok, %lld new, prompt end %lld, %.1f MiB) in %.1f ms [%zu entries, %.1f / %.1f MiB]",
+                      c, (long long)total, (long long)copied, (long long)host_cache_.back()->prompt_total,
                       (double)bytes / (1024.0 * 1024.0), ms, host_cache_.size(),
                       (double)host_cache_bytes_ / (1024.0 * 1024.0),
                       (double)cfg_.cache_ram_bytes / (1024.0 * 1024.0));
@@ -2628,6 +2705,18 @@ private:
         slot_cached_toks_[c] = std::move(at_prompt ? e->prompt_toks : e->toks);
         slot_cache_valid_[c] = true;
         update_cache_span(c);
+        // Keep the Global rows as this slot's shadow for an incremental re-offload.
+        hc_restore_us_.fetch_add((uint64_t)(ms * 1000.0), std::memory_order_relaxed);
+        {
+            SlotShadow & sh = shadow_[c];
+            sh.rows = std::move(e->snap.global);
+            sh.valid = (int32_t)restored;
+            sh.pro = slot_mm_prologue_[c];
+            sh.toks = slot_cached_toks_[c];
+            host_cache_bytes_ += sh.rows.bytes();
+            shadow_bytes_ += sh.rows.bytes();
+            host_cache_publish();
+        }
         hc_hits_.fetch_add(1, std::memory_order_relaxed);
         if (at_prompt) hc_prompt_hits_.fetch_add(1, std::memory_order_relaxed);
         hc_hit_tokens_.fetch_add((uint64_t)restored, std::memory_order_relaxed);
@@ -2707,6 +2796,7 @@ private:
         slot_cached_toks_[c] = k.toks;
         slot_cache_valid_[c] = true;
         update_cache_span(c);
+        trim_shadow(c, k.ring.pos); // rows after the prompt end will be rewritten
         ckpt_rewinds_.fetch_add(1, std::memory_order_relaxed);
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
@@ -5218,6 +5308,18 @@ private:
     std::atomic<uint64_t> ckpt_save_us_{0};
     std::atomic<uint64_t> ckpt_rewinds_{0};
     std::atomic<uint64_t> hc_prompt_hits_{0};
+    struct SlotShadow {
+        InklingEngine::GlobalRows rows;
+        int32_t valid = 0;                // rows [0, valid) mirror the slot's VRAM
+        std::vector<SlotCacheSeg> pro;    // key of those rows
+        std::vector<int32_t> toks;
+    };
+    SlotShadow shadow_[MAX_CONCURRENT_SLOTS];
+    size_t shadow_bytes_ = 0;
+    std::atomic<uint64_t> hc_shadow_bytes_pub_{0};
+    std::atomic<uint64_t> hc_incremental_{0};
+    std::atomic<uint64_t> hc_offload_us_{0};
+    std::atomic<uint64_t> hc_restore_us_{0};
     // Host-RAM prompt cache (--cache-ram). Entries are touched ONLY by the scheduler
     // thread; the atomics mirror its state for /health.
     std::vector<std::unique_ptr<HostCacheEntry>> host_cache_;

@@ -818,6 +818,8 @@ int run_selftest_fp8_prefill(InklingEngine & eng, int32_t min_m) {
 //   full     : snapshot of prompt+tail taken on s0, restored into a dirty slot
 //   rewind   : in-place rewind of prompt+tail to the prompt-end ring checkpoint
 //   at-prompt: the s0 snapshot restored at its attached prompt-end ring (tail dropped)
+//   increment: a restored snapshot extended by the tail and re-saved incrementally
+//              (reusing the restored Global chunks), then restored again
 int run_selftest_slot_snapshot(InklingEngine & eng) {
     const int n_slots = eng.num_slots();
     const int dst = n_slots - 1;
@@ -917,9 +919,10 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
         if (d) (void)hipFree(d);
     }
     std::printf("[selftest] slot snapshot: %d+%d tok, snapshot %.1f MiB in %.1f ms, prompt-end ring %.1f MiB in "
-                "%.1f ms pageable / %.1f ms pinned\n",
+                "%.1f ms pageable / %.1f ms pinned [%s]\n",
                 L, G, (double)(snap.bytes() - snap.prompt_ring.bytes) / (1024.0 * 1024.0), save_ms,
-                (double)snap.prompt_ring.bytes / (1024.0 * 1024.0), ring_ms, ring_pinned_ms);
+                (double)snap.prompt_ring.bytes / (1024.0 * 1024.0), ring_ms, ring_pinned_ms,
+                eng.cache_xfer_packed() ? "packed transfers" : "per-region copies (staging unavailable)");
 
     // Runs cold(ref) twice, then `restore` (which must leave the slot at ref.size()),
     // and compares the next n_dec greedy steps.
@@ -971,6 +974,25 @@ int run_selftest_slot_snapshot(InklingEngine & eng) {
             eng.reset_slot(slot, 1);
             return prefill(slot, junk) && eng.restore_slot_snapshot(slot, 1, snap, /*at_prompt=*/true);
         });
+        // Incremental re-offload: restore a prompt snapshot, extend it, snapshot again
+        // reusing the restored Global chunks (only the tail rows are copied), restore that.
+        double inc_ms = 0.0;
+        bool inc_size_ok = true;
+        failures += run_case("increment", slot, full, [&]() {
+            InklingEngine::SlotSnapshot sp, s2;
+            eng.reset_slot(slot, 1);
+            if (!prefill(slot, prompt) || !eng.save_slot_snapshot(slot, sp)) return false;
+            eng.reset_slot(slot, 1);
+            if (!prefill(slot, junk) || !eng.restore_slot_snapshot(slot, 1, sp) || !prefill(slot, tail)) return false;
+            const auto ti = clk::now();
+            if (!eng.save_slot_snapshot(slot, s2, &sp.global, L)) return false;
+            inc_ms = ms_since(ti);
+            inc_size_ok = sp.global.chunks.empty() && s2.pos == L + G && s2.bytes() == eng.slot_snapshot_bytes(L + G);
+            eng.reset_slot(slot, 1);
+            return inc_size_ok && prefill(slot, junk) && eng.restore_slot_snapshot(slot, 1, s2);
+        });
+        std::printf("[selftest] slot snapshot: incremental save of %d new rows into s%d snapshot: %.1f ms%s\n",
+                    G, slot, inc_ms, inc_size_ok ? "" : " (SIZE/REUSE CHECK FAILED)");
     }
     eng.reset_state();
     return failures;
