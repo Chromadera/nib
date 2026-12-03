@@ -71,8 +71,8 @@ TOOLS = [{"type": "function", "function": {
                                                     "unit": {"type": "string", "enum": ["c", "f"]}},
                    "required": ["city"]}}}]
 HOST_CACHE_KEYS = ("enabled", "budget_mib", "entries", "used_mib", "shadow_mib", "offloads",
-                   "incremental_offloads", "hits", "hit_tokens", "prompt_end_hits", "evictions",
-                   "failures", "offload_ms_avg", "restore_ms_avg",
+                   "incremental_offloads", "hits", "hit_tokens", "prompt_end_hits", "mtp_restores",
+                   "evictions", "failures", "offload_ms_avg", "restore_ms_avg",
                    "checkpoint_saves", "checkpoint_rewinds", "checkpoint_save_ms_avg", "checkpoint_mib")
 
 
@@ -457,6 +457,9 @@ class Bench:
             r["correct"] = correct(r, s.a2)
             t2.append(r)
             self.emit(r)
+        if self.server["cache"] and (mean([r["cached_tokens"] for r in t2]) or 0) < 1:
+            print("  WARNING: nothing was restored, although --cache-ram is on: the budget is smaller than %d "
+                  "conversations of %s tokens, so every entry is evicted before its next turn" % (len(sheets), r1["prompt_tokens"]))
         t1_ms = mean([r["prompt_ms"] for r in t1]) if t1[0]["prompt_ms"] is not None else None
         self.summary(scenario, tokens=r1["prompt_tokens"], n_conv=len(sheets),
                      vram_ref_prompt_ms=r2["prompt_ms"], vram_ref_cached=r2["cached_tokens"],
@@ -807,24 +810,26 @@ def cmd_report(args):
         rows = [[k[0], "on" if k[1] else "off", s.get("n_conv"), fmt(s.get("tokens")), fmt(s.get("vram_ref_prompt_ms")),
                  fmt(s.get("vram_ref_cached")), "**%s**" % fmt(s.get("turn2_prompt_ms")),
                  fmt(1000 * (s.get("turn2_ttft_s_mean") or 0)), fmt(1000 * (s.get("turn2_ttft_s_max") or 0)),
-                 fmt(s.get("turn2_cached_tokens")), "%s/%s" % (s.get("turn2_correct"), s.get("n_conv"))]
+                 fmt(s.get("turn2_cached_tokens")), "%s/%s" % (s.get("turn2_correct"), s.get("n_conv")),
+                 "/".join(str(m) for m in (s.get("turn2_mtp") or [])) or "-"]
                 for k in order for s in [summ.get((k, scen))] if s]
         if rows:
             w("## %s (`%s`)" % (title, scen))
             w("")
             table(["--slots", "cache", "conversations", "context tokens", "turn 2 in VRAM", "tok cached", "turn 2 after eviction",
-                   "TTFT mean (ms)", "TTFT max (ms)", "tok restored", "answers from context"],
-                  [[r[0], r[1], r[2], r[3], ms(r[4]), r[5], r[6] + " ms" if r[6] != "-" else "-", ms(r[7]), ms(r[8]), r[9], r[10]]
-                   for r in rows])
-            rows = [[k[0], s["host_cache"].get("offloads"), s["host_cache"].get("hits"), s["host_cache"].get("incremental_offloads"),
-                     s["host_cache"].get("failures"), fmt(s["host_cache"].get("offload_ms_avg"), "", 1),
+                   "TTFT mean (ms)", "TTFT max (ms)", "tok restored", "answers from context", "MTP on restored turns"],
+                  [[r[0], r[1], r[2], r[3], ms(r[4]), r[5], r[6] + " ms" if r[6] != "-" else "-", ms(r[7]), ms(r[8]), r[9], r[10],
+                    r[11]] for r in rows])
+            rows = [[k[0], s["host_cache"].get("offloads"), s["host_cache"].get("hits"), s["host_cache"].get("mtp_restores"),
+                     s["host_cache"].get("incremental_offloads"), s["host_cache"].get("failures"),
+                     fmt(s["host_cache"].get("offload_ms_avg"), "", 1),
                      fmt(s["host_cache"].get("restore_ms_avg"), "", 1), fmt(s["host_cache"].get("used_mib"), "", 0),
                      fmt(s["host_cache"].get("shadow_mib"), "", 0)]
                     for k in order for s in [summ.get((k, scen))] if s and k[1]]
             w("Host cache after the scenario:")
             w("")
-            table(["--slots", "offloads", "restores", "incremental offloads", "failures", "offload ms (avg)",
-                   "restore ms (avg)", "host RAM", "shadows"], rows)
+            table(["--slots", "offloads", "restores", "of which keep MTP", "incremental offloads", "failures",
+                   "offload ms (avg)", "restore ms (avg)", "host RAM", "shadows"], rows)
     rows = []
     for k in order:
         s = summ.get((k, "stress"))

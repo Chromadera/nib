@@ -1392,6 +1392,14 @@ struct HostCacheEntry {
     int64_t prompt_total = 0;
     uint64_t last_used = 0;       // LRU sequence
     InklingEngine::SlotSnapshot snap;
+    // Drafter (MTP) state of the slot at `total` and at the prompt end, so the restored
+    // conversation keeps speculative decoding. Host RAM, counted against --cache-ram.
+    SpecDrafter::Checkpoint drafter_end;
+    SpecDrafter::Checkpoint drafter_prompt;
+    bool drafter_end_valid = false;
+    bool drafter_prompt_valid = false;
+    size_t drafter_bytes = 0;
+    size_t bytes() const { return snap.bytes() + drafter_bytes; }
 };
 
 struct ActivityRecord {
@@ -1873,6 +1881,7 @@ public:
                 << ",\"evictions\":" << hc_evictions_.load(std::memory_order_relaxed)
                 << ",\"failures\":" << hc_failures_.load(std::memory_order_relaxed)
                 << ",\"prompt_end_hits\":" << hc_prompt_hits_.load(std::memory_order_relaxed)
+                << ",\"mtp_restores\":" << hc_mtp_restores_.load(std::memory_order_relaxed)
                 << ",\"shadow_mib\":" << ((double)hc_shadow_bytes_pub_.load(std::memory_order_relaxed) / (1024.0 * 1024.0))
                 << ",\"incremental_offloads\":" << hc_incremental_.load(std::memory_order_relaxed)
                 << ",\"offload_ms_avg\":"
@@ -2521,7 +2530,7 @@ private:
     std::unique_ptr<HostCacheEntry> host_cache_take(size_t i) {
         std::unique_ptr<HostCacheEntry> e = std::move(host_cache_[i]);
         host_cache_.erase(host_cache_.begin() + (std::ptrdiff_t)i);
-        host_cache_bytes_ -= e->snap.bytes();
+        host_cache_bytes_ -= std::min(host_cache_bytes_, e->bytes());
         host_cache_publish();
         return e;
     }
@@ -2553,6 +2562,17 @@ private:
         }
     }
 
+    static size_t drafter_ckpt_bytes(const SpecDrafter::Checkpoint & k) {
+        return k.dspark.layers_blob.size() + k.dspark.f_rnn.size() * sizeof(uint16_t) +
+               k.dspark.short_extra.size() * sizeof(int32_t) + k.dflash2.layers_blob.size();
+    }
+
+    // True when slot c's drafter state describes exactly the first `pos` tokens of the slot.
+    bool drafter_slot_at(int c, int64_t pos) const {
+        return drafter_ != nullptr && c >= 0 && c < drafter_->num_slots() && drafter_slot_sync_[c] &&
+               (c != 0 || drafter_in_sync_) && (int64_t)drafter_->slot_length(c) == pos;
+    }
+
     // Copies slot c's valid VRAM prefix cache into host RAM (before it is overwritten).
     // The slot's prompt-end checkpoint, when it describes a prefix of the cached
     // conversation, is moved into the entry (no copy) so it can also be restored there.
@@ -2568,6 +2588,11 @@ private:
                            cache_key_is_prefix(k.mm_prologue, k.toks, slot_mm_prologue_[c], slot_cached_toks_[c]);
         if (with_prompt && bytes + k.ring.bytes > cfg_.cache_ram_bytes) with_prompt = false;
         if (with_prompt) bytes += k.ring.bytes;
+        // Drafter checkpoints (end + prompt end): estimated from the last one saved.
+        const bool d_end = drafter_slot_at(c, total);
+        const bool d_prompt = with_prompt && ckpt_drafter_valid_[c];
+        const size_t d_est = drafter_ckpt_hint_ * ((d_end ? 1 : 0) + (d_prompt ? 1 : 0));
+        bytes += d_est;
 
         // Incremental: reuse the host copy this conversation was restored from, when
         // the slot still holds that conversation (its key extends the shadow's key).
@@ -2589,20 +2614,34 @@ private:
         e->prologue = slot_mm_prologue_[c];
         e->toks = slot_cached_toks_[c];
         e->total = total;
+        if (d_end) {
+            e->drafter_end_valid = drafter_->save_slot_checkpoint(c, e->drafter_end);
+            if (e->drafter_end_valid) {
+                drafter_ckpt_hint_ = drafter_ckpt_bytes(e->drafter_end);
+                e->drafter_bytes += drafter_ckpt_hint_;
+            }
+        }
         // The checkpoint ring is pinned and stays with the slot for its next prompt;
         // the entry gets a pageable copy (host-cache RAM is never page-locked).
         if (with_prompt && InklingEngine::copy_ring_pageable(k.ring, e->snap.prompt_ring)) {
             e->prompt_total = k.ring.pos;
             e->prompt_prologue = std::move(k.mm_prologue);
             e->prompt_toks = std::move(k.toks);
+            if (d_prompt) {
+                e->drafter_prompt = std::move(ckpt_drafter_[c]);
+                ckpt_drafter_[c] = SpecDrafter::Checkpoint();
+                e->drafter_prompt_valid = true;
+                e->drafter_bytes += drafter_ckpt_bytes(e->drafter_prompt);
+            }
             clear_slot_checkpoint(c);
         } else if (with_prompt) {
             bytes -= k.ring.bytes;
         }
+        bytes = bytes - d_est + e->drafter_bytes;
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
         e->last_used = ++host_cache_lru_seq_;
-        host_cache_bytes_ += e->snap.bytes();
+        host_cache_bytes_ += e->bytes();
         host_cache_.push_back(std::move(e));
         host_cache_publish();
         hc_offloads_.fetch_add(1, std::memory_order_relaxed);
@@ -2701,6 +2740,17 @@ private:
             return false;
         }
         const int64_t restored = at_prompt ? e->prompt_total : e->total;
+        // Drafter state saved with the entry: the slot keeps MTP on the restored conversation.
+        bool mtp_ok = false;
+        if (drafter_ != nullptr && c < drafter_->num_slots()) {
+            const bool have = at_prompt ? e->drafter_prompt_valid : e->drafter_end_valid;
+            const SpecDrafter::Checkpoint & dk = at_prompt ? e->drafter_prompt : e->drafter_end;
+            mtp_ok = have && drafter_->restore_slot_checkpoint(c, dk) &&
+                     (int64_t)drafter_->slot_length(c) == restored;
+            drafter_slot_sync_[c] = mtp_ok;
+            if (c == 0) drafter_in_sync_ = mtp_ok;
+            if (mtp_ok) hc_mtp_restores_.fetch_add(1, std::memory_order_relaxed);
+        }
         slot_mm_prologue_[c] = std::move(at_prompt ? e->prompt_prologue : e->prologue);
         slot_cached_toks_[c] = std::move(at_prompt ? e->prompt_toks : e->toks);
         slot_cache_valid_[c] = true;
@@ -2721,9 +2771,9 @@ private:
         if (at_prompt) hc_prompt_hits_.fetch_add(1, std::memory_order_relaxed);
         hc_hit_tokens_.fetch_add((uint64_t)restored, std::memory_order_relaxed);
         std::snprintf(buf, sizeof(buf),
-                      "Host cache: restored %lld tok%s (%.1f MiB entry) into slot s%d (span %d) in %.1f ms",
+                      "Host cache: restored %lld tok%s (%.1f MiB entry) into slot s%d (span %d) in %.1f ms (mtp=%s)",
                       (long long)restored, at_prompt ? " at prompt end" : "",
-                      (double)e->snap.bytes() / (1024.0 * 1024.0), c, span, ms);
+                      (double)e->snap.bytes() / (1024.0 * 1024.0), c, span, ms, mtp_ok ? "sync" : "off");
         add_log("INFO", buf);
         return true;
     }
@@ -2741,7 +2791,7 @@ private:
         k.span = 0;
         k.mm_prologue.clear();
         k.toks.clear();
-        if (c == 0) slot0_ckpt_drafter_valid_ = false;
+        ckpt_drafter_valid_[c] = false;
         ckpt_publish();
     }
 
@@ -2766,11 +2816,13 @@ private:
         k.mm_prologue = slot_mm_prologue_[c];
         k.toks = slot_cached_toks_[c];
         k.span = std::max(1, slot_cache_span_[c]);
-        if (c == 0) {
-            slot0_ckpt_drafter_valid_ = false;
-            if (drafter_ != nullptr && drafter_in_sync_ && drafter_->length() == (int)n) {
-                slot0_ckpt_drafter_valid_ = drafter_->save_checkpoint(slot0_ckpt_drafter_);
-            }
+        ckpt_drafter_valid_[c] = false;
+        if (drafter_slot_at(c, n)) {
+            const auto td = std::chrono::steady_clock::now();
+            ckpt_drafter_valid_[c] = drafter_->save_slot_checkpoint(c, ckpt_drafter_[c]);
+            if (ckpt_drafter_valid_[c]) drafter_ckpt_hint_ = drafter_ckpt_bytes(ckpt_drafter_[c]);
+            ckpt_save_us_.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - td).count(), std::memory_order_relaxed);
         }
         k.valid = true;
         ckpt_publish();
@@ -2783,14 +2835,11 @@ private:
         const auto t0 = std::chrono::steady_clock::now();
         if (!k.valid || !eng_.rewind_slot_to_ring(c, k.ring)) return false;
         if (drafter_ != nullptr) {
-            if (c == 0) {
-                drafter_in_sync_ = slot0_ckpt_drafter_valid_ && drafter_->restore_checkpoint(slot0_ckpt_drafter_);
-                drafter_slot_sync_[0] = drafter_in_sync_;
-            } else {
-                // Only slot 0 keeps a drafter checkpoint: elsewhere the drafter state of this
-                // slot describes the dropped suffix, so it decodes without MTP until reset.
-                drafter_slot_sync_[c] = false;
-            }
+            // Every slot keeps a drafter checkpoint of its prompt end (MTP survives the rewind).
+            const bool dok = c < drafter_->num_slots() && ckpt_drafter_valid_[c] &&
+                             drafter_->restore_slot_checkpoint(c, ckpt_drafter_[c]);
+            drafter_slot_sync_[c] = dok;
+            if (c == 0) drafter_in_sync_ = dok;
         }
         slot_mm_prologue_[c] = k.mm_prologue;
         slot_cached_toks_[c] = k.toks;
@@ -2804,7 +2853,7 @@ private:
         std::snprintf(buf, sizeof(buf),
                       "Slot s%d prompt-end checkpoint hit%s: rewound %d -> %d tok in %.1f ms (mtp=%s)",
                       c, mm ? " (mm)" : "", old_pos, prefix_len, ms,
-                      (c == 0 && drafter_ != nullptr && drafter_in_sync_) ? "sync" : "off");
+                      (drafter_ != nullptr && drafter_slot_sync_[c]) ? "sync" : "off");
         add_log("INFO", buf);
         return true;
     }
@@ -3239,7 +3288,7 @@ private:
                                     }
                                     const bool skip_for_mtp =
                                         (strictly_solo && c == 0 && drafter_ != nullptr && cand->allow_mtp &&
-                                         !slot0_ckpt_drafter_valid_ && ckpt_[0].mm_prologue.empty() &&
+                                         !ckpt_drafter_valid_[0] && ckpt_[0].mm_prologue.empty() &&
                                          ckpt_len < 2048);
                                     if (hit_span_ok && !skip_for_mtp && ckpt_len > best_hit_len) {
                                         best_hit_len  = ckpt_len;
@@ -5301,8 +5350,10 @@ private:
         InklingEngine::SlotRingState ring; // buffer kept across prompts (no realloc / page faults)
     };
     SlotCheckpoint ckpt_[MAX_CONCURRENT_SLOTS];   // rings are pinned host memory
-    SpecDrafter::Checkpoint slot0_ckpt_drafter_;
-    bool slot0_ckpt_drafter_valid_ = false;
+    SpecDrafter::Checkpoint ckpt_drafter_[MAX_CONCURRENT_SLOTS]; // drafter state at each slot's prompt end
+    bool ckpt_drafter_valid_[MAX_CONCURRENT_SLOTS] = {};
+    size_t drafter_ckpt_hint_ = 0;                // bytes of the last drafter checkpoint saved
+    std::atomic<uint64_t> hc_mtp_restores_{0};
     std::atomic<uint64_t> ckpt_bytes_pub_{0};
     std::atomic<uint64_t> ckpt_saves_{0};
     std::atomic<uint64_t> ckpt_save_us_{0};
