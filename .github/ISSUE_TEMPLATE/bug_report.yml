@@ -15,7 +15,7 @@ body:
     attributes:
       label: Nib version
       description: Output of `./build/nib --version` (or commit SHA).
-      placeholder: "nib 0.1.0 (gfx1100, git 419d833)"
+      placeholder: "nib 0.5.1 (gfx1100, git af706c4)"
     validations:
       required: true
 
@@ -23,10 +23,10 @@ body:
     id: environment
     attributes:
       label: Hardware & ROCm environment
-      description: GPU model (e.g. RX 7900 XTX / XT / GRE), VRAM, ROCm version, OS/kernel.
+      description: GPU model (e.g. RX 7900 XTX / XT, RX 9070 XT / 9060 XT, RX 7800 XT, Strix Halo), VRAM, `amd-smi` / `hipcc --version`, OS/kernel.
       placeholder: |
-        - GPU: RX 7900 XTX (24 GiB, gfx1100, 96 CU)
-        - ROCm: 6.x
+        - GPU: RX 7900 XTX (24 GiB, gfx1100, 96 CU) / RX 9070 XT (16 GiB, gfx1201, 64 CU)
+        - ROCm: 7.2.4 (`hipcc --version`)
         - OS / Kernel: Ubuntu 24.04 / Linux 6.x
     validations:
       required: true
@@ -35,7 +35,7 @@ body:
     id: command
     attributes:
       label: Exact command & flags
-      description: Full `nib` command line (including `--slots`, `-c`, `--kv-type`, `--sparse-pages`, `--mtp`, `--mmproj`, etc.) and any client request parameters (`temperature`, `top_k`, `min_p`, `stream`, images, concurrency).
+      description: Full `nib` command line (including `--slots`, `-c`, `--kv-type`, `--sparse-pages`, `--mtp`, `--prism-overlay`, `--fp8-prefill`, `--ubatch`, `--mmproj`, etc.) and any client request parameters (`temperature`, `top_k`, `min_p`, `stream`, images, concurrency).
       render: bash
     validations:
       required: true
