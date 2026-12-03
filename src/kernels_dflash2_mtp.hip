@@ -171,6 +171,26 @@ void launch_dflash2_set_params(DFlash2DraftParams * d_dp, DFlash2DraftParams val
     df2_set_params_kernel<<<1, 1, 0, stream>>>(d_dp, val);
 }
 
+static __global__ void df2_set_params_n_kernel(DFlash2DraftNParams * dst, DFlash2DraftNParams val) {
+    *dst = val;
+}
+
+void launch_dflash2_set_params_n(DFlash2DraftNParams * d_dpn, DFlash2DraftNParams val,
+                                 hipStream_t stream) {
+    df2_set_params_n_kernel<<<1, 1, 0, stream>>>(d_dpn, val);
+}
+
+static __global__ void df2_set_batch_commit_params_kernel(DFlash2BatchCommitParams * dst,
+                                                          DFlash2BatchCommitParams val) {
+    *dst = val;
+}
+
+void launch_dflash2_set_batch_commit_params(DFlash2BatchCommitParams * d_bcp,
+                                            DFlash2BatchCommitParams val,
+                                            hipStream_t stream) {
+    df2_set_batch_commit_params_kernel<<<1, 1, 0, stream>>>(d_bcp, val);
+}
+
 // ---------------------------------------------------------------------------
 // Load-time: BF16 -> SoA Q8_0 (1 warp per 32-elem block -> 0 spills, coalesced)
 // ---------------------------------------------------------------------------
@@ -239,17 +259,23 @@ void launch_dflash2_precompute_mask_embed(const SoaQ8Matrix & tok_embd,
 static constexpr int DF2_GTILE = 256; // 8 Q8_0 blocks per LDS tile
 static constexpr int DF2_Q8H_STRIDE = 20; // 16 half2 + 4 half2 pad per 32-dim block
 
-template <int MODE> // 0 = static m, 2 = m from dp->ncommit (1..8)
+template <int MODE> // 0=static m, 2=dp->ncommit, 3=dp->ncommit+row_off, 4=bcp->n_rows+src_row[r], 5=bcp->n_rows contiguous
 static __global__ __launch_bounds__(256) void df2_gemv_q8_kernel(
         const int8_t * __restrict__ qs, const __half * __restrict__ dd,
         int row_offset, int rows, int K,
         const uint16_t * __restrict__ x_bf16, int xstride,
         int m, float * __restrict__ y, int ystride,
-        const DFlash2DraftParams * __restrict__ dp) {
+        const DFlash2DraftParams * __restrict__ dp,
+        const DFlash2BatchCommitParams * __restrict__ bcp) {
     constexpr int LPR = 8;
     constexpr int RPW = 4;
     if constexpr (MODE == 2) {
         m = dp->ncommit;
+    } else if constexpr (MODE == 3) {
+        m = dp->ncommit;
+        x_bf16 += (size_t)dp->row_off * xstride;
+    } else if constexpr (MODE == 4 || MODE == 5) {
+        m = bcp->n_rows;
     }
 
     __shared__ __half2 s_x[DF2_BLOCK][8 * DF2_Q8H_STRIDE]; // 8 * 160 * 4 = 5120 B
@@ -277,7 +303,8 @@ static __global__ __launch_bounds__(256) void df2_gemv_q8_kernel(
         for (int idx = tid; idx < n_chunks; idx += 256) {
             const int r  = idx >> 6;       // 0..m-1
             const int c4 = idx & 63;       // 0..63 (4-elem chunk)
-            const uint2 u = *reinterpret_cast<const uint2 *>(x_bf16 + (size_t)r * xstride + k0 + c4 * 4);
+            const int src_r = (MODE == 4) ? bcp->src_row[r] : r;
+            const uint2 u = *reinterpret_cast<const uint2 *>(x_bf16 + (size_t)src_r * xstride + k0 + c4 * 4);
             const float f0 = df2_bf2f((uint16_t)(u.x & 0xffffu));
             const float f1 = df2_bf2f((uint16_t)(u.x >> 16));
             const float f2 = df2_bf2f((uint16_t)(u.y & 0xffffu));
@@ -339,13 +366,36 @@ void launch_dflash2_gemv(const SoaQ8Matrix & W, int row_offset, int rows,
                          int m, float * y, int ystride, hipStream_t stream,
                          const DFlash2DraftParams * dp, int mode) {
     if (rows <= 0 || m <= 0) return;
+    if (mode == 0 && m > DF2_BLOCK) {
+        launch_soa_q8_bf16_gemm_wmma(W, row_offset, rows, x_bf16, xstride, y, ystride, m, stream);
+        return;
+    }
     const int grid = (rows + 31) / 32;
-    if (mode == 2) {
+    if (mode == 3) {
+        df2_gemv_q8_kernel<3><<<grid, 256, 0, stream>>>(
+            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, m, y, ystride, dp, nullptr);
+    } else if (mode == 2) {
         df2_gemv_q8_kernel<2><<<grid, 256, 0, stream>>>(
-            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, m, y, ystride, dp);
+            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, m, y, ystride, dp, nullptr);
     } else {
         df2_gemv_q8_kernel<0><<<grid, 256, 0, stream>>>(
-            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, m, y, ystride, dp);
+            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, m, y, ystride, dp, nullptr);
+    }
+}
+
+void launch_dflash2_gemv_batch_commit(const SoaQ8Matrix & W, int row_offset, int rows,
+                                      const uint16_t * x_bf16, int xstride,
+                                      float * y, int ystride,
+                                      const DFlash2BatchCommitParams * bcp,
+                                      bool gather_src, hipStream_t stream) {
+    if (rows <= 0 || bcp == nullptr) return;
+    const int grid = (rows + 31) / 32;
+    if (gather_src) {
+        df2_gemv_q8_kernel<4><<<grid, 256, 0, stream>>>(
+            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, DF2_BLOCK, y, ystride, nullptr, bcp);
+    } else {
+        df2_gemv_q8_kernel<5><<<grid, 256, 0, stream>>>(
+            W.qs, W.d, row_offset, rows, W.K, x_bf16, xstride, DF2_BLOCK, y, ystride, nullptr, bcp);
     }
 }
 
@@ -354,10 +404,12 @@ void launch_dflash2_gemv(const SoaQ8Matrix & W, int row_offset, int rows,
 // ---------------------------------------------------------------------------
 static __global__ __launch_bounds__(DF2_ROW_TH) void df2_rmsnorm_f32_to_bf16_kernel(
         const float * __restrict__ x, const uint16_t * __restrict__ w,
-        uint16_t * __restrict__ out, const DFlash2DraftParams * __restrict__ dp, int mode) {
+        uint16_t * __restrict__ out, const DFlash2DraftParams * __restrict__ dp,
+        const int32_t * __restrict__ d_n, int mode) {
     __shared__ Df2Scratch sc;
     const int r = blockIdx.x;
     if (mode == 1 && r >= dp->ncommit) return;
+    if (mode == 2 && r >= *d_n) return;
     const int c = 8 * threadIdx.x;
     const float4 a = *reinterpret_cast<const float4 *>(x + (size_t)r * DF2_H + c);
     const float4 b = *reinterpret_cast<const float4 *>(x + (size_t)r * DF2_H + c + 4);
@@ -376,7 +428,16 @@ void launch_dflash2_rmsnorm_f32_to_bf16(const float * x, int n, const uint16_t *
                                         uint16_t * out, hipStream_t stream,
                                         const DFlash2DraftParams * dp, int mode) {
     if (n <= 0) return;
-    df2_rmsnorm_f32_to_bf16_kernel<<<n, DF2_ROW_TH, 0, stream>>>(x, w, out, dp, mode);
+    df2_rmsnorm_f32_to_bf16_kernel<<<n, DF2_ROW_TH, 0, stream>>>(x, w, out, dp, nullptr, mode);
+}
+
+void launch_dflash2_rmsnorm_f32_to_bf16_batch(const float * x, const uint16_t * w,
+                                              uint16_t * out,
+                                              const DFlash2BatchCommitParams * bcp,
+                                              hipStream_t stream) {
+    if (bcp == nullptr) return;
+    df2_rmsnorm_f32_to_bf16_kernel<<<DF2_BLOCK, DF2_ROW_TH, 0, stream>>>(
+        x, w, out, nullptr, &bcp->n_rows, 2);
 }
 
 // Per-head RMSNorm (eps=1e-6) + NeoX RoPE (theta=10000.0) on HEAD_DIM=128
@@ -401,9 +462,10 @@ static __device__ __forceinline__ float df2_norm_rope_head(
 }
 
 static __global__ __launch_bounds__(DF2_HD) void df2_ctx_kv_store_kernel(
-        const float * __restrict__ kv, int start, const uint16_t * __restrict__ k_norm,
-        uint16_t * __restrict__ k_ctx, uint16_t * __restrict__ v_ctx,
-        int32_t * __restrict__ ctx_pos, const DFlash2DraftParams * __restrict__ dp) {
+        const float * __restrict__ kv, int start, int slot,
+        const uint16_t * __restrict__ k_norm,
+        DFlash2LayerCtxPtrs ctx_ptrs,
+        const DFlash2DraftParams * __restrict__ dp) {
     __shared__ Df2Scratch sc;
     __shared__ float pair[DF2_HD];
     const int r = blockIdx.x;
@@ -412,44 +474,97 @@ static __global__ __launch_bounds__(DF2_HD) void df2_ctx_kv_store_kernel(
     if (dp != nullptr) {
         if (r >= dp->ncommit) return;
         start = dp->pos;
+        slot  = dp->slot;
     }
-    const int pos  = start + r;
-    const int slot = pos & (DF2_WINDOW - 1);
+    uint16_t * k_ctx   = ctx_ptrs.k[slot];
+    uint16_t * v_ctx   = ctx_ptrs.v[slot];
+    int32_t  * ctx_pos = ctx_ptrs.pos[slot];
+    const int pos       = start + r;
+    const int ring_slot = pos & (DF2_WINDOW - 1);
     const float * row = kv + (size_t)r * (2 * DF2_KVDIM);
     const float k = df2_norm_rope_head(df2_bfr(row[g * DF2_HD + d]), k_norm, pos, sc, pair);
     const float v = row[DF2_KVDIM + g * DF2_HD + d];
-    const size_t at = ((size_t)slot * DF2_KVH + g) * DF2_HD + d;
+    const size_t at = ((size_t)ring_slot * DF2_KVH + g) * DF2_HD + d;
     k_ctx[at] = df2_f2bf(k);
     v_ctx[at] = df2_f2bf(v);
-    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[slot] = pos;
+    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[ring_slot] = pos;
 }
 
-void launch_dflash2_ctx_kv_store(const float * kv, int n, int start,
+void launch_dflash2_ctx_kv_store(const float * kv, int n, int start, int slot,
                                  const uint16_t * k_norm,
-                                 uint16_t * k_ctx, uint16_t * v_ctx,
-                                 int32_t * ctx_pos, hipStream_t stream,
+                                 DFlash2LayerCtxPtrs ctx_ptrs,
+                                 hipStream_t stream,
                                  const DFlash2DraftParams * dp) {
     if (n <= 0) return;
     df2_ctx_kv_store_kernel<<<dim3(n, DF2_KVH), DF2_HD, 0, stream>>>(
-        kv, start, k_norm, k_ctx, v_ctx, ctx_pos, dp);
+        kv, start, slot, k_norm, ctx_ptrs, dp);
+}
+
+static __global__ __launch_bounds__(DF2_HD) void df2_ctx_kv_store_batch_kernel(
+        const float * __restrict__ kv,
+        const uint16_t * __restrict__ k_norm,
+        DFlash2LayerCtxPtrs ctx_ptrs,
+        const DFlash2BatchCommitParams * __restrict__ bcp) {
+    __shared__ Df2Scratch sc;
+    __shared__ float pair[DF2_HD];
+    const int r = blockIdx.x;
+    const int g = blockIdx.y;
+    const int d = threadIdx.x;
+    if (r >= bcp->n_rows) return;
+    const int slot = bcp->slot[r];
+    const int pos  = bcp->pos[r];
+    uint16_t * k_ctx   = ctx_ptrs.k[slot];
+    uint16_t * v_ctx   = ctx_ptrs.v[slot];
+    int32_t  * ctx_pos = ctx_ptrs.pos[slot];
+    const int ring_slot = pos & (DF2_WINDOW - 1);
+    const float * row = kv + (size_t)r * (2 * DF2_KVDIM);
+    const float k = df2_norm_rope_head(df2_bfr(row[g * DF2_HD + d]), k_norm, pos, sc, pair);
+    const float v = row[DF2_KVDIM + g * DF2_HD + d];
+    const size_t at = ((size_t)ring_slot * DF2_KVH + g) * DF2_HD + d;
+    k_ctx[at] = df2_f2bf(k);
+    v_ctx[at] = df2_f2bf(v);
+    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[ring_slot] = pos;
+}
+
+void launch_dflash2_ctx_kv_store_batch(const float * kv,
+                                       const uint16_t * k_norm,
+                                       DFlash2LayerCtxPtrs ctx_ptrs,
+                                       const DFlash2BatchCommitParams * bcp,
+                                       hipStream_t stream) {
+    if (bcp == nullptr) return;
+    df2_ctx_kv_store_batch_kernel<<<dim3(DF2_BLOCK, DF2_KVH), DF2_HD, 0, stream>>>(
+        kv, k_norm, ctx_ptrs, bcp);
+}
+
+static __global__ __launch_bounds__(256) void df2_rewind_ctx_pos_kernel(
+        int32_t * __restrict__ ctx_pos, int new_len) {
+    for (int i = threadIdx.x; i < DF2_WINDOW; i += 256) {
+        if (ctx_pos[i] >= new_len) ctx_pos[i] = -1;
+    }
+}
+
+void launch_dflash2_rewind_ctx_pos(int32_t * ctx_pos, int new_len, hipStream_t stream) {
+    if (ctx_pos == nullptr) return;
+    df2_rewind_ctx_pos_kernel<<<1, 256, 0, stream>>>(ctx_pos, new_len);
 }
 
 // ---------------------------------------------------------------------------
-// Draft backbone: embed_block, conv_in, conv_out_add_rmsnorm, final_norm_pred,
-// qkv_rope, silu_mul
+// Unified n-slot draft backbone (n_active = 1..DF2_MAX_SLOTS)
 // ---------------------------------------------------------------------------
-static __global__ __launch_bounds__(DF2_ROW_TH) void df2_embed_block_kernel(
+static __global__ __launch_bounds__(DF2_ROW_TH) void df2_embed_block_nslot_kernel(
         const int8_t * __restrict__ emb_q, const __half * __restrict__ emb_d,
         const float * __restrict__ tok_norm, const uint16_t * __restrict__ mask_embed,
-        const uint16_t * __restrict__ in_norm, int anchor,
+        const uint16_t * __restrict__ in_norm, DFlash2DraftNParams val,
         uint16_t * __restrict__ res, uint16_t * __restrict__ xn,
-        const DFlash2DraftParams * __restrict__ dp) {
+        const DFlash2DraftNParams * __restrict__ dpn) {
     __shared__ Df2Scratch sc;
-    if (dp != nullptr) anchor = dp->anchor;
-    const int r = blockIdx.x;
+    const int r_local = blockIdx.x;
+    const int si      = blockIdx.y;
+    const int r       = si * DF2_BLOCK + r_local;
+    const int anchor  = (dpn != nullptr) ? dpn->anchor[si] : val.anchor[si];
     const int c = 8 * threadIdx.x;
     float x[8];
-    if (r == 0) {
+    if (r_local == 0) {
         const int nb = DF2_H >> 5;
         const int b = c >> 5;
         const int sub = c & 31;
@@ -475,20 +590,26 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_embed_block_kernel(
     df2_store8_bf16(xn + (size_t)r * DF2_H + c, y);
 }
 
-void launch_dflash2_embed_block(const SoaQ8Matrix & tok_embd, const float * tok_norm,
-                                const uint16_t * mask_embed, const uint16_t * in_norm,
-                                int anchor, uint16_t * res, uint16_t * xn,
-                                hipStream_t stream, const DFlash2DraftParams * dp) {
-    df2_embed_block_kernel<<<DF2_BLOCK, DF2_ROW_TH, 0, stream>>>(
-        tok_embd.qs, tok_embd.d, tok_norm, mask_embed, in_norm, anchor, res, xn, dp);
+void launch_dflash2_embed_block_nslot(const SoaQ8Matrix & tok_embd, const float * tok_norm,
+                                      const uint16_t * mask_embed, const uint16_t * in_norm,
+                                      int n_active, DFlash2DraftNParams val,
+                                      uint16_t * res, uint16_t * xn,
+                                      hipStream_t stream,
+                                      const DFlash2DraftNParams * dpn) {
+    if (n_active <= 0) return;
+    df2_embed_block_nslot_kernel<<<dim3(DF2_BLOCK, n_active), DF2_ROW_TH, 0, stream>>>(
+        tok_embd.qs, tok_embd.d, tok_norm, mask_embed, in_norm, val, res, xn, dpn);
 }
 
 // Dynamic 2-tap grouped depthwise convolution (side 0 = input).
 // Each thread handles 8 channels inside ONE group g = threadIdx.x >> 1 (group_size=16).
+// Tap-1 checks r_local > 0 so slots never bleed across the 8-row block boundary.
 static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_in_kernel(
         const uint16_t * __restrict__ xn, const float * __restrict__ coeff,
         const uint16_t * __restrict__ base_kernel, uint16_t * __restrict__ out) {
-    const int r = blockIdx.x;
+    const int r_local = blockIdx.x;
+    const int si      = blockIdx.y;
+    const int r       = si * DF2_BLOCK + r_local;
     const int c = 8 * threadIdx.x;
     const int g = threadIdx.x >> 1; // c / 16 in 0..143
 
@@ -505,7 +626,7 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_in_kernel(
     for (int j = 0; j < 8; ++j) {
         y[j] = df2_bfr((b0[j] + d0) * x0[j]);
     }
-    if (r > 0) {
+    if (r_local > 0) {
         float x1[8], b1[8];
         df2_load8_bf16(xn + (size_t)(r - 1) * DF2_H + c, x1);
         df2_load8_bf16(base_kernel + DF2_H + c, b1); // side=0, tap=1
@@ -519,8 +640,10 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_in_kernel(
 
 void launch_dflash2_conv_in(const uint16_t * xn, const float * coeff,
                             const uint16_t * base_kernel, uint16_t * out,
-                            hipStream_t stream) {
-    df2_conv_in_kernel<<<DF2_BLOCK, DF2_ROW_TH, 0, stream>>>(xn, coeff, base_kernel, out);
+                            hipStream_t stream, int n_active) {
+    if (n_active <= 0) return;
+    df2_conv_in_kernel<<<dim3(DF2_BLOCK, n_active), DF2_ROW_TH, 0, stream>>>(
+        xn, coeff, base_kernel, out);
 }
 
 // Fused output conv (side 1) + residual add + optional next RMSNorm.
@@ -529,7 +652,9 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_out_add_rmsnorm_ke
         const uint16_t * __restrict__ base_kernel, uint16_t * __restrict__ res,
         const uint16_t * __restrict__ norm_w, uint16_t * __restrict__ xn_out) {
     __shared__ Df2Scratch sc;
-    const int r = blockIdx.x;
+    const int r_local = blockIdx.x;
+    const int si      = blockIdx.y;
+    const int r       = si * DF2_BLOCK + r_local;
     const int c = 8 * threadIdx.x;
     const int g = threadIdx.x >> 1;
 
@@ -549,7 +674,7 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_out_add_rmsnorm_ke
     #pragma unroll
     for (int j = 0; j < 8; ++j) cy[j] = df2_bfr((b0[j] + d0) * x0[j]);
 
-    if (r > 0) {
+    if (r_local > 0) {
         const float4 s1a = *reinterpret_cast<const float4 *>(sub_out + (size_t)(r - 1) * DF2_H + c);
         const float4 s1b = *reinterpret_cast<const float4 *>(sub_out + (size_t)(r - 1) * DF2_H + c + 4);
         const float x1[8] = {df2_bfr(s1a.x), df2_bfr(s1a.y), df2_bfr(s1a.z), df2_bfr(s1a.w),
@@ -580,18 +705,21 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_conv_out_add_rmsnorm_ke
 void launch_dflash2_conv_out_add_rmsnorm(const float * sub_out, const float * coeff,
                                          const uint16_t * base_kernel, uint16_t * res,
                                          const uint16_t * norm_w, uint16_t * xn_out,
-                                         hipStream_t stream) {
-    df2_conv_out_add_rmsnorm_kernel<<<DF2_BLOCK, DF2_ROW_TH, 0, stream>>>(
+                                         hipStream_t stream, int n_active) {
+    if (n_active <= 0) return;
+    df2_conv_out_add_rmsnorm_kernel<<<dim3(DF2_BLOCK, n_active), DF2_ROW_TH, 0, stream>>>(
         sub_out, coeff, base_kernel, res, norm_w, xn_out);
 }
 
-// Final norm on prediction rows 1..7 -> BF16 [7, 2304] + FP32 [7, 2304]
+// Final norm on prediction rows 1..7 per slot -> BF16 [n_active*7, 2304] + FP32 [n_active*7, 2304]
 static __global__ __launch_bounds__(DF2_ROW_TH) void df2_final_norm_pred_kernel(
         const uint16_t * __restrict__ res, const uint16_t * __restrict__ norm_w,
         uint16_t * __restrict__ h_bf16, float * __restrict__ h_f32) {
     __shared__ Df2Scratch sc;
-    const int e = blockIdx.x;       // 0..6
-    const int r = e + 1;            // block row 1..7
+    const int e_local = blockIdx.x;                 // 0..6
+    const int si      = blockIdx.y;                 // 0..n_active-1
+    const int r       = si * DF2_BLOCK + e_local + 1;
+    const int e       = si * DF2_GAMMA + e_local;
     const int c = 8 * threadIdx.x;
     float rv[8], nw[8];
     df2_load8_bf16(res + (size_t)r * DF2_H + c, rv);
@@ -606,24 +734,30 @@ static __global__ __launch_bounds__(DF2_ROW_TH) void df2_final_norm_pred_kernel(
 }
 
 void launch_dflash2_final_norm_pred(const uint16_t * res, const uint16_t * norm_w,
-                                    uint16_t * h_bf16, float * h_f32, hipStream_t stream) {
-    df2_final_norm_pred_kernel<<<DF2_GAMMA, DF2_ROW_TH, 0, stream>>>(res, norm_w, h_bf16, h_f32);
+                                    uint16_t * h_bf16, float * h_f32, hipStream_t stream,
+                                    int n_active) {
+    if (n_active <= 0) return;
+    df2_final_norm_pred_kernel<<<dim3(DF2_GAMMA, n_active), DF2_ROW_TH, 0, stream>>>(
+        res, norm_w, h_bf16, h_f32);
 }
 
-// Block Q/K/V prep: grid (8 rows, 32 q + 8 k + 8 v = 48), block 128
-static __global__ __launch_bounds__(DF2_HD) void df2_qkv_rope_kernel(
+// Block Q/K/V prep for n_active slots: grid (8 rows, 48 heads, n_active), block 128
+static __global__ __launch_bounds__(DF2_HD) void df2_qkv_rope_nslot_kernel(
         const float * __restrict__ qkv, const uint16_t * __restrict__ q_norm,
-        const uint16_t * __restrict__ k_norm, int P, uint16_t * __restrict__ q_out,
-        uint16_t * __restrict__ k_ctx, uint16_t * __restrict__ v_ctx,
-        const DFlash2DraftParams * __restrict__ dp) {
+        const uint16_t * __restrict__ k_norm, DFlash2DraftNParams val,
+        DFlash2LayerCtxPtrs ctx_ptrs, uint16_t * __restrict__ q_out,
+        const DFlash2DraftNParams * __restrict__ dpn) {
     __shared__ Df2Scratch sc;
     __shared__ float pair[DF2_HD];
-    const int r = blockIdx.x;
-    const int h = blockIdx.y;
-    const int d = threadIdx.x;
-    if (dp != nullptr) P = dp->pos;
-    const int pos = P + r;
-    const int slot = DF2_WINDOW + r;
+    const int r_local = blockIdx.x;
+    const int h       = blockIdx.y;
+    const int si      = blockIdx.z;
+    const int d       = threadIdx.x;
+    const int P       = (dpn != nullptr) ? dpn->pos[si]  : val.pos[si];
+    const int sl      = (dpn != nullptr) ? dpn->slot[si] : val.slot[si];
+    const int r       = si * DF2_BLOCK + r_local;
+    const int pos     = P + r_local;
+    const int ring_slot = DF2_WINDOW + r_local;
     const float * row = qkv + (size_t)r * DF2_QKV;
     if (h < DF2_HEADS) {
         const float qv = df2_norm_rope_head(df2_bfr(row[h * DF2_HD + d]), q_norm, pos, sc, pair);
@@ -631,20 +765,22 @@ static __global__ __launch_bounds__(DF2_HD) void df2_qkv_rope_kernel(
     } else if (h < DF2_HEADS + DF2_KVH) {
         const int g = h - DF2_HEADS;
         const float kv = df2_norm_rope_head(df2_bfr(row[DF2_QDIM + g * DF2_HD + d]), k_norm, pos, sc, pair);
-        k_ctx[((size_t)slot * DF2_KVH + g) * DF2_HD + d] = df2_f2bf(kv);
+        ctx_ptrs.k[sl][((size_t)ring_slot * DF2_KVH + g) * DF2_HD + d] = df2_f2bf(kv);
     } else {
         const int g = h - DF2_HEADS - DF2_KVH;
         const float vv = row[DF2_QDIM + DF2_KVDIM + g * DF2_HD + d];
-        v_ctx[((size_t)slot * DF2_KVH + g) * DF2_HD + d] = df2_f2bf(vv);
+        ctx_ptrs.v[sl][((size_t)ring_slot * DF2_KVH + g) * DF2_HD + d] = df2_f2bf(vv);
     }
 }
 
-void launch_dflash2_qkv_rope(const float * qkv, const uint16_t * q_norm,
-                             const uint16_t * k_norm, int P, uint16_t * q_out,
-                             uint16_t * k_ctx, uint16_t * v_ctx, hipStream_t stream,
-                             const DFlash2DraftParams * dp) {
-    df2_qkv_rope_kernel<<<dim3(DF2_BLOCK, DF2_HEADS + 2 * DF2_KVH), DF2_HD, 0, stream>>>(
-        qkv, q_norm, k_norm, P, q_out, k_ctx, v_ctx, dp);
+void launch_dflash2_qkv_rope_nslot(const float * qkv, const uint16_t * q_norm,
+                                   const uint16_t * k_norm, int n_active,
+                                   DFlash2DraftNParams val, DFlash2LayerCtxPtrs ctx_ptrs,
+                                   uint16_t * q_out, hipStream_t stream,
+                                   const DFlash2DraftNParams * dpn) {
+    if (n_active <= 0) return;
+    df2_qkv_rope_nslot_kernel<<<dim3(DF2_BLOCK, DF2_HEADS + 2 * DF2_KVH, n_active), DF2_HD, 0, stream>>>(
+        qkv, q_norm, k_norm, val, ctx_ptrs, q_out, dpn);
 }
 
 // out = bf16(silu(gate) * up)
@@ -670,7 +806,7 @@ void launch_dflash2_silu_mul(const float * gu, int rows, int inter, uint16_t * o
 // Split-K bidirectional block + sliding-window (2048) attention (GQA=4)
 // 9 chunks: chunks 0..7 cover 256 context ring slots each (empty-tile skipped),
 //           chunk 8 covers the 8 bidirectional block slots (2048..2055).
-// Each CTA handles 2 Q heads x 8 rows = 16 warps = 512 threads (blockIdx.z in 0..1).
+// Each CTA handles 2 Q heads x 8 rows = 16 warps = 512 threads for one active slot.
 // ---------------------------------------------------------------------------
 static constexpr int DF2_ATT_CHUNKS = 9;
 static constexpr int DF2_ATT_TILE   = 16;
@@ -681,23 +817,27 @@ int64_t dflash2_attention_ws_floats() {
     return (int64_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * (DF2_HD + 2);
 }
 
-static __global__ __launch_bounds__(512) void df2_attn_partial_kernel(
+static __global__ __launch_bounds__(512) void df2_attn_partial_nslot_kernel(
         const uint16_t * __restrict__ q,
-        const uint16_t * __restrict__ k_ctx,
-        const uint16_t * __restrict__ v_ctx,
-        const int32_t  * __restrict__ ctx_pos,
-        int P, float * __restrict__ ws,
-        const DFlash2DraftParams * __restrict__ dp) {
+        DFlash2DraftNParams val,
+        DFlash2LayerCtxPtrs ctx_ptrs,
+        float * __restrict__ ws,
+        const DFlash2DraftNParams * __restrict__ dpn) {
     __shared__ float s_k[DF2_ATT_TILE][DF2_HD];
     __shared__ float s_v[DF2_ATT_TILE][DF2_HD];
     __shared__ int32_t s_pos[DF2_ATT_TILE];
     __shared__ int32_t s_any;
 
-    if (dp != nullptr) P = dp->pos;
+    const int ci   = blockIdx.x;        // 0..8
+    const int g    = blockIdx.y;        // 0..7 (KV head)
+    const int si   = blockIdx.z >> 1;   // 0..n_active-1
+    const int half = blockIdx.z & 1;    // 0..1 (2 Q heads per half)
 
-    const int ci   = blockIdx.x; // 0..8
-    const int g    = blockIdx.y; // 0..7 (KV head)
-    const int half = blockIdx.z; // 0..1 (2 Q heads per half)
+    const int P  = (dpn != nullptr) ? dpn->pos[si]  : val.pos[si];
+    const int sl = (dpn != nullptr) ? dpn->slot[si] : val.slot[si];
+    const uint16_t * k_ctx   = ctx_ptrs.k[sl];
+    const uint16_t * v_ctx   = ctx_ptrs.v[sl];
+    const int32_t  * ctx_pos = ctx_ptrs.pos[sl];
 
     const int tid  = threadIdx.x;
     const int warp = tid >> 5;   // 0..15
@@ -707,7 +847,7 @@ static __global__ __launch_bounds__(512) void df2_attn_partial_kernel(
     const int row  = warp & 7;               // 0..7
     const int h    = g * DF2_GQA + hh;       // 0..31
 
-    const uint16_t * qrow = q + ((size_t)row * DF2_HEADS + h) * DF2_HD;
+    const uint16_t * qrow = q + ((size_t)(si * DF2_BLOCK + row) * DF2_HEADS + h) * DF2_HD;
     const uint2 qw = *reinterpret_cast<const uint2 *>(qrow + lane * 4);
     const float qv[4] = {
         df2_bf2f((uint16_t)(qw.x & 0xffffu)),
@@ -796,26 +936,31 @@ static __global__ __launch_bounds__(512) void df2_attn_partial_kernel(
         __syncthreads();
     }
 
+    const size_t ws_stride = (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * (DF2_HD + 2);
+    float * ws_si = ws + (size_t)si * ws_stride;
     const size_t base = ((size_t)ci * DF2_KVH + g) * DF2_ATT_NQ + (size_t)(hh * DF2_BLOCK + row);
-    float * wo = ws + base * DF2_HD;
+    float * wo = ws_si + base * DF2_HD;
     *reinterpret_cast<float4 *>(wo + lane * 4) = make_float4(o[0], o[1], o[2], o[3]);
-    float * wm = ws + (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * DF2_HD + base * 2;
+    float * wm = ws_si + (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * DF2_HD + base * 2;
     if (lane == 0) {
         wm[0] = m_run;
         wm[1] = l_run;
     }
 }
 
-static __global__ __launch_bounds__(32) void df2_attn_reduce_kernel(
+static __global__ __launch_bounds__(32) void df2_attn_reduce_nslot_kernel(
         const float * __restrict__ ws, uint16_t * __restrict__ out) {
     const int lane = threadIdx.x;
     const int qi   = blockIdx.x;            // 0..255 = h * 8 + row
+    const int si   = blockIdx.y;            // 0..n_active-1
     const int h    = qi >> 3;               // 0..31
     const int row  = qi & 7;                // 0..7
     const int g    = h / DF2_GQA;           // 0..7
     const int hh   = h - g * DF2_GQA;       // 0..3
     const int qq   = hh * DF2_BLOCK + row;  // 0..31
-    const float * mlo = ws + (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * DF2_HD;
+    const size_t ws_stride = (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * (DF2_HD + 2);
+    const float * ws_si = ws + (size_t)si * ws_stride;
+    const float * mlo = ws_si + (size_t)DF2_ATT_CHUNKS * DF2_KVH * DF2_ATT_NQ * DF2_HD;
 
     float m_all = -INFINITY;
     #pragma unroll
@@ -833,30 +978,31 @@ static __global__ __launch_bounds__(32) void df2_attn_reduce_kernel(
         if (lc == 0.0f) continue;
         const float scale = __expf(mc - m_all);
         l_sum += lc * scale;
-        const float4 ov = *reinterpret_cast<const float4 *>(ws + base * DF2_HD + lane * 4);
+        const float4 ov = *reinterpret_cast<const float4 *>(ws_si + base * DF2_HD + lane * 4);
         o[0] = fmaf(scale, ov.x, o[0]);
         o[1] = fmaf(scale, ov.y, o[1]);
         o[2] = fmaf(scale, ov.z, o[2]);
         o[3] = fmaf(scale, ov.w, o[3]);
     }
     const float inv_l = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
-    uint16_t * dst = out + ((size_t)row * DF2_HEADS + h) * DF2_HD + lane * 4;
+    uint16_t * dst = out + ((size_t)(si * DF2_BLOCK + row) * DF2_HEADS + h) * DF2_HD + lane * 4;
     const uint32_t p0 = (uint32_t)df2_f2bf(o[0] * inv_l) | ((uint32_t)df2_f2bf(o[1] * inv_l) << 16);
     const uint32_t p1 = (uint32_t)df2_f2bf(o[2] * inv_l) | ((uint32_t)df2_f2bf(o[3] * inv_l) << 16);
     *reinterpret_cast<uint2 *>(dst) = make_uint2(p0, p1);
 }
 
-void launch_dflash2_attention(const uint16_t * q, const uint16_t * k_ctx,
-                              const uint16_t * v_ctx, const int32_t * ctx_pos,
-                              int P, float * ws, uint16_t * out, hipStream_t stream,
-                              const DFlash2DraftParams * dp) {
-    df2_attn_partial_kernel<<<dim3(DF2_ATT_CHUNKS, DF2_KVH, 2), 512, 0, stream>>>(
-        q, k_ctx, v_ctx, ctx_pos, P, ws, dp);
-    df2_attn_reduce_kernel<<<DF2_HEADS * DF2_BLOCK, 32, 0, stream>>>(ws, out);
+void launch_dflash2_attention_nslot(const uint16_t * q, int n_active,
+                                    DFlash2DraftNParams val, DFlash2LayerCtxPtrs ctx_ptrs,
+                                    float * ws, uint16_t * out, hipStream_t stream,
+                                    const DFlash2DraftNParams * dpn) {
+    if (n_active <= 0) return;
+    df2_attn_partial_nslot_kernel<<<dim3(DF2_ATT_CHUNKS, DF2_KVH, 2 * n_active), 512, 0, stream>>>(
+        q, val, ctx_ptrs, ws, dpn);
+    df2_attn_reduce_nslot_kernel<<<dim3(DF2_HEADS * DF2_BLOCK, n_active), 32, 0, stream>>>(ws, out);
 }
 
 // ---------------------------------------------------------------------------
-// Exact 2-stage Top-16 over [7, V] (V = VOCAB_UNPADDED = 200058)
+// Exact 2-stage Top-16 over [n_rows, V] (V = VOCAB_UNPADDED = 200058)
 // ---------------------------------------------------------------------------
 static constexpr int DF2_TOPK_BLOCKS = 128;
 static constexpr int DF2_TOPK_MAX_CHUNK = 1600; // ceil(200058 / 128) = 1563 <= 1600
@@ -978,47 +1124,55 @@ static __global__ __launch_bounds__(256) void df2_topk16_stage2_kernel(
 void launch_dflash2_topk16(const float * logits, int V,
                            float * part_val, int32_t * part_idx,
                            float * cand_val, int32_t * cand_idx,
-                           hipStream_t stream) {
-    df2_topk16_stage1_kernel<<<dim3(DF2_TOPK_BLOCKS, DF2_GAMMA), 256, 0, stream>>>(
+                           hipStream_t stream, int n_rows) {
+    if (n_rows <= 0) return;
+    df2_topk16_stage1_kernel<<<dim3(DF2_TOPK_BLOCKS, n_rows), 256, 0, stream>>>(
         logits, V, part_val, part_idx);
-    df2_topk16_stage2_kernel<<<DF2_GAMMA, 256, 0, stream>>>(
+    df2_topk16_stage2_kernel<<<n_rows, 256, 0, stream>>>(
         part_val, part_idx, cand_val, cand_idx);
 }
 
 // ---------------------------------------------------------------------------
-// Single-CTA greedy bilinear Candidate Path Selector
+// Multi-CTA greedy bilinear Candidate Path Selector (1 CTA per active slot)
 // (rank=256, top_k=16, softcap=30*tanh(x/30) applied after correction)
 // ---------------------------------------------------------------------------
-static __global__ __launch_bounds__(256) void df2_selector_walk_kernel(
+static __global__ __launch_bounds__(256) void df2_selector_walk_nslot_kernel(
         const int8_t  * __restrict__ pred_q, const __half * __restrict__ pred_d,
         const int8_t  * __restrict__ succ_q, const __half * __restrict__ succ_d,
         const float   * __restrict__ sel_h,
         const float   * __restrict__ cand_val,
         const int32_t * __restrict__ cand_idx,
-        int anchor,
+        DFlash2DraftNParams val,
         int32_t * __restrict__ tokens_out,
         float   * __restrict__ conf_out,
-        const DFlash2DraftParams * __restrict__ dp) {
+        const DFlash2DraftNParams * __restrict__ dpn) {
     __shared__ float   s_q[DF2_SEL_RANK];
     __shared__ float   s_scores[DF2_SEL_TOPK];
     __shared__ int32_t s_prev;
 
+    const int si   = blockIdx.x;  // 0..n_active-1
     const int tid  = threadIdx.x; // 0..255
     const int warp = tid >> 5;    // 0..7
     const int lane = tid & 31;    // 0..31
 
+    const int ob = (dpn != nullptr) ? dpn->out_buf[si] : val.out_buf[si];
+
     if (tid == 0) {
-        s_prev = (dp != nullptr) ? dp->anchor : anchor;
+        s_prev = (dpn != nullptr) ? dpn->anchor[si] : val.anchor[si];
     }
     __syncthreads();
 
     constexpr int NB = DF2_SEL_RANK / 32; // 8
+    const size_t row0 = (size_t)si * DF2_GAMMA;
+    int32_t * tok_dst  = tokens_out + (size_t)ob * DF2_GAMMA;
+    float   * conf_dst = conf_out   + (size_t)ob * DF2_GAMMA;
 
     for (int e = 0; e < DF2_GAMMA; ++e) {
+        const size_t erow = row0 + (size_t)e;
         const int32_t prev_tok = s_prev;
         const float p_sc = __half2float(pred_d[(size_t)prev_tok * NB + (tid >> 5)]);
         const float p_val = (float)pred_q[(size_t)prev_tok * DF2_SEL_RANK + tid] * p_sc;
-        const float h_val = df2_bfr(sel_h[(size_t)e * DF2_SEL_RANK + tid]);
+        const float h_val = df2_bfr(sel_h[erow * DF2_SEL_RANK + tid]);
         s_q[tid] = p_val * h_val;
         __syncthreads();
 
@@ -1026,7 +1180,7 @@ static __global__ __launch_bounds__(256) void df2_selector_walk_kernel(
         #pragma unroll
         for (int pass = 0; pass < 2; ++pass) {
             const int c = warp + pass * 8;
-            const int32_t tok = cand_idx[(size_t)e * DF2_SEL_TOPK + c];
+            const int32_t tok = cand_idx[erow * DF2_SEL_TOPK + c];
             const int8_t * sq = succ_q + (size_t)tok * DF2_SEL_RANK;
             const __half * sd = succ_d + (size_t)tok * NB;
             float acc = 0.0f;
@@ -1038,7 +1192,7 @@ static __global__ __launch_bounds__(256) void df2_selector_walk_kernel(
             }
             acc = df2_warp_sum(acc);
             if (lane == 0) {
-                const float raw = cand_val[(size_t)e * DF2_SEL_TOPK + c] + acc;
+                const float raw = cand_val[erow * DF2_SEL_TOPK + c] + acc;
                 s_scores[c] = DF2_SOFTCAP * tanhf(raw * DF2_INV_SCAP);
             }
         }
@@ -1057,28 +1211,30 @@ static __global__ __launch_bounds__(256) void df2_selector_walk_kernel(
             for (int c = 0; c < DF2_SEL_TOPK; ++c) {
                 sum_exp += expf(s_scores[c] - best_s);
             }
-            const int32_t picked = cand_idx[(size_t)e * DF2_SEL_TOPK + best_c];
-            tokens_out[e] = picked;
-            conf_out[e]   = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
-            s_prev        = picked;
+            const int32_t picked = cand_idx[erow * DF2_SEL_TOPK + best_c];
+            tok_dst[e]  = picked;
+            conf_dst[e] = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
+            s_prev      = picked;
         }
         __syncthreads();
     }
 }
 
-void launch_dflash2_selector_walk(const SoaQ8Matrix & pred_cb,
-                                  const SoaQ8Matrix & succ_cb,
-                                  const float * sel_h,
-                                  const float * cand_val,
-                                  const int32_t * cand_idx,
-                                  int anchor,
-                                  int32_t * tokens_out,
-                                  float * conf_out,
-                                  hipStream_t stream,
-                                  const DFlash2DraftParams * dp) {
-    df2_selector_walk_kernel<<<1, 256, 0, stream>>>(
+void launch_dflash2_selector_walk_nslot(const SoaQ8Matrix & pred_cb,
+                                        const SoaQ8Matrix & succ_cb,
+                                        const float * sel_h,
+                                        const float * cand_val,
+                                        const int32_t * cand_idx,
+                                        int n_active,
+                                        DFlash2DraftNParams val,
+                                        int32_t * tokens_out,
+                                        float * conf_out,
+                                        hipStream_t stream,
+                                        const DFlash2DraftNParams * dpn) {
+    if (n_active <= 0) return;
+    df2_selector_walk_nslot_kernel<<<n_active, 256, 0, stream>>>(
         pred_cb.qs, pred_cb.d, succ_cb.qs, succ_cb.d,
-        sel_h, cand_val, cand_idx, anchor, tokens_out, conf_out, dp);
+        sel_h, cand_val, cand_idx, val, tokens_out, conf_out, dpn);
 }
 
 } // namespace inkling

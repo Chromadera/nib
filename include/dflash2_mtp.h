@@ -49,6 +49,7 @@ public:
     static constexpr int SEL_RANK    = 256;
     static constexpr int SEL_TOP_K   = 16;
     static constexpr int MASK_TOK_ID = 200056;
+    static constexpr int MAX_SLOTS   = DF2_MAX_SLOTS;           // 8
 
     DFlash2Drafter() = default;
     ~DFlash2Drafter();
@@ -59,21 +60,40 @@ public:
                                       std::string * resolved_safetensors = nullptr);
 
     // Accurate post-repack VRAM estimate for apply_vram_profile().
-    static size_t estimate_vram_bytes();
+    static size_t estimate_vram_bytes(int n_slots = 1);
 
     bool init(const std::string & mtp_path, const ModelWeights & w, int max_ctx,
-              int vocab, hipStream_t stream, int draft_ctx_cap = 0);
+              int vocab, hipStream_t stream, int draft_ctx_cap = 0, int n_slots = 1);
 
     void reset();
+    void reset_slot(int slot);
+    void rewind_slot(int slot, int new_len);
     void commit(const uint16_t * d_feats, int n, int start);
+    void commit_slot(int slot, const uint16_t * d_feats, int n, int start, int row_off = 0);
+    // Batched multi-slot commit: commits `n_rows` rows (chunked in <= 8) from `d_feats`
+    // where row j reads `src_rows ? src_rows[j] : j` and writes into `slots[j]` at `pos[j]`.
+    // Streams fc_ + 5x qkv weights ONCE per <= 8 rows via a single static HIP graph!
+    void commit_batch(const uint16_t * d_feats, int n_rows, const int * slots,
+                      const int * pos, const int * src_rows = nullptr,
+                      uint32_t rnn_mask = 0);
     void note_tokens(const int32_t * ids, int n) { (void)ids; (void)n; }
     DSparkDraft draft(int32_t anchor, int P);
+    DSparkDraft draft_slot(int slot, int32_t anchor, int P, int out_buf = 0);
+    bool draft_nslot(int n_active, const int * slots,
+                     const int32_t * anchors, const int * pos,
+                     DSparkDraft * outs);
 
-    int length() const { return length_; }
+    int num_slots() const { return n_slots_; }
+    int length() const { return slot_length_[0]; }
+    int slot_length(int slot) const {
+        return (slot >= 0 && slot < n_slots_) ? slot_length_[slot] : 0;
+    }
     int ctx() const { return WINDOW; }
     int vocab() const { return vocab_; }
     size_t vram_bytes() const { return vram_bytes_; }
     int short_rows() const { return vocab_; }
+    int commit_graph_captures() const { return commit_graph_captures_; }
+    int draft_graph_captures() const { return draft_graph_captures_; }
 
     struct Checkpoint {
         int length = 0;
@@ -81,6 +101,8 @@ public:
     };
     bool save_checkpoint(Checkpoint & out) const;
     bool restore_checkpoint(const Checkpoint & ckpt);
+    bool save_slot_checkpoint(int slot, Checkpoint & out) const;
+    bool restore_slot_checkpoint(int slot, const Checkpoint & ckpt);
 
     // Selftest / debug helpers
     double debug_gemv_check();
@@ -103,20 +125,21 @@ private:
         SoaQ8Matrix      wo;                       // [2304, 4096]
         SoaQ8Matrix      gate_up;                  // [13824, 2304]
         SoaQ8Matrix      w_down;                   // [2304, 6912]
-        uint16_t       * k_ctx          = nullptr; // [(WINDOW + BLOCK), 8, 128] bf16
-        uint16_t       * v_ctx          = nullptr; // [(WINDOW + BLOCK), 8, 128] bf16
-        int32_t        * ctx_pos        = nullptr; // [WINDOW]
+        DFlash2LayerCtxPtrs ctx_ptrs{};            // per-slot ring pointers for this layer
     };
 
-    void run_commit_piece(const uint16_t * feats, int n, int start,
+    void run_commit_piece(int slot, const uint16_t * feats, int n, int start,
                           const DFlash2DraftParams * dp);
-    void run_draft_body(const DFlash2DraftParams * dp, int anchor, int P);
-    void capture_draft_graph();
+    void run_commit_batch_piece(const uint16_t * feats, const DFlash2BatchCommitParams * bcp);
+    void run_draft_nslot_body(int n_active, DFlash2DraftNParams val,
+                              const DFlash2DraftNParams * dpn);
+    void capture_draft_nslot_graph(int n_active);
 
     const ModelWeights * w_      = nullptr;
     hipStream_t          stream_ = nullptr;
     int                  vocab_  = 0;
-    int                  length_ = 0;
+    int                  n_slots_ = 1;
+    int                  slot_length_[MAX_SLOTS] = {};
     size_t               vram_bytes_ = 0;
     std::vector<void *>  allocs_;
 
@@ -126,48 +149,63 @@ private:
     uint16_t           * mask_embed_  = nullptr;   // [2304] precomputed
     Layer                layers_[N_LAYERS];
 
+    // Per-slot sliding-window KV rings: [slot][layer]
+    uint16_t           * slot_k_ctx_[MAX_SLOTS][N_LAYERS]   = {};
+    uint16_t           * slot_v_ctx_[MAX_SLOTS][N_LAYERS]   = {};
+    int32_t            * slot_ctx_pos_[MAX_SLOTS][N_LAYERS] = {};
+
     SoaQ8Matrix          sel_hidden_proj_;         // [256, 2304]
     SoaQ8Matrix          sel_pred_cb_;             // [vocab_, 256]
     SoaQ8Matrix          sel_succ_cb_;             // [vocab_, 256]
 
-    // Per-call scratch
-    uint16_t * res_        = nullptr; // [8, 2304]
-    uint16_t * xn_         = nullptr; // [8, 2304]
-    uint16_t * xconv_      = nullptr; // [8, 2304]
-    float    * conv_coeff_ = nullptr; // [8, 576]
-    float    * qkv_out_    = nullptr; // [8, 6144]
-    uint16_t * q_          = nullptr; // [8, 32, 128]
-    uint16_t * attn_o_     = nullptr; // [8, 4096]
-    float    * delta_      = nullptr; // [8, 2304]
-    float    * gu_out_     = nullptr; // [8, 2 * 6912]
-    uint16_t * act_        = nullptr; // [8, 6912]
-    uint16_t * h_final_bf_ = nullptr; // [7, 2304]
-    float    * h_final_f32_= nullptr; // [7, 2304]
-    float    * logits_     = nullptr; // [7, vocab_]
-    float    * sel_h_      = nullptr; // [7, 256]
-    float    * topk_pv_    = nullptr; // [7 * 128 * 16]
-    int32_t  * topk_pi_    = nullptr; // [7 * 128 * 16]
-    float    * cand_val_   = nullptr; // [7, 16]
-    int32_t  * cand_idx_   = nullptr; // [7, 16]
-    int32_t  * tokens_     = nullptr; // [7]
-    float    * conf_       = nullptr; // [7]
-    float    * attn_ws_    = nullptr; // split-K attention partials
+    // Per-call scratch (sized for n_slots_ concurrent blocks)
+    uint16_t * res_        = nullptr; // [n_slots_ * 8, 2304]
+    uint16_t * xn_         = nullptr; // [n_slots_ * 8, 2304]
+    uint16_t * xconv_      = nullptr; // [n_slots_ * 8, 2304]
+    float    * conv_coeff_ = nullptr; // [n_slots_ * 8, 576]
+    float    * qkv_out_    = nullptr; // [n_slots_ * 8, 6144]
+    uint16_t * q_          = nullptr; // [n_slots_ * 8, 32, 128]
+    uint16_t * attn_o_     = nullptr; // [n_slots_ * 8, 4096]
+    float    * delta_      = nullptr; // [n_slots_ * 8, 2304]
+    float    * gu_out_     = nullptr; // [n_slots_ * 8, 2 * 6912]
+    uint16_t * act_        = nullptr; // [n_slots_ * 8, 6912]
+    uint16_t * h_final_bf_ = nullptr; // [n_slots_ * 7, 2304]
+    float    * h_final_f32_= nullptr; // [n_slots_ * 7, 2304]
+    float    * logits_     = nullptr; // [n_slots_ * 7, vocab_]
+    float    * sel_h_      = nullptr; // [n_slots_ * 7, 256]
+    float    * topk_pv_    = nullptr; // [n_slots_ * 7 * 128 * 16]
+    int32_t  * topk_pi_    = nullptr; // [n_slots_ * 7 * 128 * 16]
+    float    * cand_val_   = nullptr; // [n_slots_ * 7, 16]
+    int32_t  * cand_idx_   = nullptr; // [n_slots_ * 7, 16]
+    int32_t  * tokens_     = nullptr; // [MAX_SLOTS, 7]
+    float    * conf_       = nullptr; // [MAX_SLOTS, 7]
+    float    * attn_ws_    = nullptr; // [n_slots_] split-K attention partials
     float    * ctx_proj_   = nullptr; // [8, 2304] commit fc output
     uint16_t * ctx_h_      = nullptr; // [8, 2304] commit hidden_norm output
     float    * kv_commit_  = nullptr; // [8, 2048] commit k|v output
 
-    // Static HIP graphs
-    DFlash2DraftParams * d_dp_              = nullptr;
-    const uint16_t     * d_taps_base_       = nullptr;
-    hipGraphExec_t       draft_graph_exec_  = nullptr;
-    hipGraphExec_t       commit_graph_exec_ = nullptr;
+    // Static HIP graphs:
+    //  - 1 single commit_graph_exec_ serving ALL slots and ALL row_off offsets (0 recaptures)
+    //  - 1 single commit_batch_graph_exec_ serving multi-slot batched commits (decode_batch / verify_nslot)
+    //  - 1 draft_nslot_graph_exec_[n_active] per active batch size 1..n_slots_
+    DFlash2DraftParams       * d_dp_  = nullptr;
+    DFlash2DraftNParams      * d_dpn_ = nullptr;
+    DFlash2BatchCommitParams * d_bcp_ = nullptr;
+    const uint16_t           * d_taps_base_ = nullptr;
+    const uint16_t           * d_batch_taps_base_ = nullptr;
+    hipGraphExec_t             commit_graph_exec_ = nullptr;
+    hipGraphExec_t             commit_batch_graph_exec_ = nullptr;
+    hipGraphExec_t             draft_nslot_graph_exec_[MAX_SLOTS + 1] = {};
+    int                        commit_graph_captures_ = 0;
+    int                        draft_graph_captures_  = 0;
 };
 
 // Unified speculative drafter facade: auto-detects DFlash 2 vs DSpark from the
-// `--mtp` path without modifying DSparkDrafter.
+// `--mtp` path and exposes unified multi-slot speculative drafting for BOTH.
 class SpecDrafter {
 public:
     enum Kind { NONE = 0, DSPARK = 1, DFLASH2 = 2 };
+    static constexpr int MAX_SLOTS = DF2_MAX_SLOTS;
 
     struct Checkpoint {
         Kind kind = NONE;
@@ -175,30 +213,51 @@ public:
         DFlash2Drafter::Checkpoint dflash2;
     };
 
-    static size_t estimate_vram_bytes(const std::string & mtp_path);
+    static size_t estimate_vram_bytes(const std::string & mtp_path, int n_slots = 1,
+                                      int draft_ctx_cap = DSparkDrafter::DEFAULT_DRAFT_CTX);
 
     bool init(const std::string & mtp_path, const ModelWeights & w, int max_ctx,
               int vocab, hipStream_t stream,
-              int draft_ctx_cap = DSparkDrafter::DEFAULT_DRAFT_CTX);
+              int draft_ctx_cap = DSparkDrafter::DEFAULT_DRAFT_CTX,
+              int n_slots = 1);
 
     void reset();
+    void reset_slot(int slot);
+    void rewind_slot(int slot, int new_len);
     void commit(const uint16_t * d_feats, int n, int start);
+    void commit_slot(int slot, const uint16_t * d_feats, int n, int start, int row_off = 0);
+    void commit_batch(const uint16_t * d_feats, int n_rows, const int * slots,
+                      const int * pos, const int * src_rows = nullptr,
+                      uint32_t rnn_mask = 0);
     void note_tokens(const int32_t * ids, int n);
     DSparkDraft draft(int32_t anchor, int P);
+    DSparkDraft draft_slot(int slot, int32_t anchor, int P, int out_buf = 0);
+    bool draft_nslot(int n_active, const int * slots,
+                     const int32_t * anchors, const int * pos,
+                     DSparkDraft * outs);
 
     Kind kind() const { return kind_; }
+    bool is_dflash2() const { return kind_ == DFLASH2; }
+    bool is_dspark() const { return kind_ == DSPARK; }
     const char * kind_name() const {
         return kind_ == DFLASH2 ? "dflash2" : (kind_ == DSPARK ? "dspark" : "none");
     }
+    bool supports_multi_slot() const { return (kind_ == DFLASH2 || kind_ == DSPARK) && num_slots() > 1; }
+    int num_slots() const;
     int length() const;
+    int slot_length(int slot) const;
     int ctx() const;
     int vocab() const;
     size_t vram_bytes() const;
     int short_rows() const;
     int cand_k() const { return kind_ == DFLASH2 ? DFlash2Drafter::SEL_TOP_K : 1024; }
+    int commit_graph_captures() const;
+    int draft_graph_captures() const;
 
     bool save_checkpoint(Checkpoint & out) const;
     bool restore_checkpoint(const Checkpoint & ckpt);
+    bool save_slot_checkpoint(int slot, Checkpoint & out) const;
+    bool restore_slot_checkpoint(int slot, const Checkpoint & ckpt);
 
     double debug_gemv_check();
     double debug_shortlist_check();

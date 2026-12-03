@@ -302,21 +302,11 @@ verify_moe_gu_iq_kernel(const uint8_t * __restrict__ p0,
     constexpr int PPB    = 128 / LPR; // 16 pairs/block -> 72 blocks
     constexpr int NSUB8  = K >> 3;
 
-    const int ex  = unique_exp[u];
-    const int cnt = exp_tok_cnt[u];
-    int toks[8];
-    int slots[8];
-#pragma unroll
-    for (int t = 0; t < 8; ++t) {
-        if (t < cnt) {
-            const int r = exp_tok_list[u * 8 + t];
-            toks[t]  = r;
-            slots[t] = exp_tok_slot[u * 8 + r];
-        } else {
-            toks[t]  = 0;
-            slots[t] = 0;
-        }
-    }
+    constexpr int MAX_T   = 16; // Matches VG_MOE_MAXT
+    constexpr int T_CHUNK = 8;
+    const int ex      = unique_exp[u];
+    const int cnt_raw = exp_tok_cnt[u];
+    const int cnt     = (cnt_raw < MAX_T) ? cnt_raw : MAX_T;
 
     const int pair_in_blk = threadIdx.x >> 3;
     const int g           = threadIdx.x & 7;
@@ -331,34 +321,52 @@ verify_moe_gu_iq_kernel(const uint8_t * __restrict__ p0,
     const __half  * d_g  = T::HAS_D ? (d_in + blk_g) : nullptr;
     const __half  * d_u  = T::HAS_D ? (d_in + blk_u) : nullptr;
 
-    float accg[8] = {};
-    float accu[8] = {};
-
-    for (int s8 = g; s8 < NSUB8; s8 += LPR) {
-        const int k0 = s8 << 3;
-        float4 wg0, wg1, wu0, wu1;
-        iq_dev::dequant_row_k8<Q>(p0_g, p1_g, d_g, k0, wg0, wg1);
-        iq_dev::dequant_row_k8<Q>(p0_u, p1_u, d_u, k0, wu0, wu1);
+    #pragma unroll 1
+    for (int t0 = 0; t0 < cnt; t0 += T_CHUNK) {
+        const int tc = (cnt - t0 < T_CHUNK) ? (cnt - t0) : T_CHUNK;
+        int toks[T_CHUNK];
+        int slots[T_CHUNK];
 #pragma unroll
-        for (int t = 0; t < 8; ++t) {
-            if (t >= cnt) break;
-            const float4 * x4 = reinterpret_cast<const float4 *>(x_norm + (size_t) toks[t] * xstride + k0);
-            const float4 x0 = x4[0];
-            const float4 x1 = x4[1];
-            accg[t] = dot4_acc(wg0, x0, accg[t]);
-            accg[t] = dot4_acc(wg1, x1, accg[t]);
-            accu[t] = dot4_acc(wu0, x0, accu[t]);
-            accu[t] = dot4_acc(wu1, x1, accu[t]);
+        for (int t = 0; t < T_CHUNK; ++t) {
+            if (t < tc) {
+                const int r = exp_tok_list[u * MAX_T + t0 + t];
+                toks[t]  = r;
+                slots[t] = exp_tok_slot[u * MAX_T + r];
+            } else {
+                toks[t]  = 0;
+                slots[t] = 0;
+            }
         }
-    }
+        float accg[T_CHUNK] = {};
+        float accu[T_CHUNK] = {};
+
+        #pragma unroll 1
+        for (int s8 = g; s8 < NSUB8; s8 += LPR) {
+            const int k0 = s8 << 3;
+            float4 wg0, wg1, wu0, wu1;
+            iq_dev::dequant_row_k8<Q>(p0_g, p1_g, d_g, k0, wg0, wg1);
+            iq_dev::dequant_row_k8<Q>(p0_u, p1_u, d_u, k0, wu0, wu1);
+#pragma unroll
+            for (int t = 0; t < T_CHUNK; ++t) {
+                if (t >= tc) break;
+                const float4 * x4 = reinterpret_cast<const float4 *>(x_norm + (size_t) toks[t] * xstride + k0);
+                const float4 x0 = x4[0];
+                const float4 x1 = x4[1];
+                accg[t] = dot4_acc(wg0, x0, accg[t]);
+                accg[t] = dot4_acc(wg1, x1, accg[t]);
+                accu[t] = dot4_acc(wu0, x0, accu[t]);
+                accu[t] = dot4_acc(wu1, x1, accu[t]);
+            }
+        }
 
 #pragma unroll
-    for (int t = 0; t < 8; ++t) {
-        if (t >= cnt) break;
-        const float sg = group_reduce_sum<LPR>(accg[t]);
-        const float su = group_reduce_sum<LPR>(accu[t]);
-        if (g == 0) {
-            act[(size_t) (toks[t] * TOP_K + slots[t]) * N_FF_EXP + row] = situ_scalar(sg, su);
+        for (int t = 0; t < T_CHUNK; ++t) {
+            if (t >= tc) break;
+            const float sg = group_reduce_sum<LPR>(accg[t]);
+            const float su = group_reduce_sum<LPR>(accu[t]);
+            if (g == 0) {
+                act[(size_t) (toks[t] * TOP_K + slots[t]) * N_FF_EXP + row] = situ_scalar(sg, su);
+            }
         }
     }
 }
@@ -380,30 +388,17 @@ verify_moe_dn_iq_kernel(const uint8_t * __restrict__ p0,
     if (u >= *d_num_unique) return;
 
     using T = iq_dev::IqTraits<Q>;
-    constexpr int K      = N_FF_EXP;
-    constexpr int NB_ROW = K / T::QK;
-    constexpr int LPR    = 8;
-    constexpr int RPB    = 128 / LPR; // 16 rows/block -> 144 blocks
-    constexpr int NSUB8  = K >> 3;
+    constexpr int K       = N_FF_EXP;
+    constexpr int NB_ROW  = K / T::QK;
+    constexpr int LPR     = 8;
+    constexpr int RPB     = 128 / LPR; // 16 rows/block -> 144 blocks
+    constexpr int NSUB8   = K >> 3;
+    constexpr int MAX_T   = 16; // Matches VG_MOE_MAXT
+    constexpr int T_CHUNK = 8;
 
-    const int ex  = unique_exp[u];
-    const int cnt = exp_tok_cnt[u];
-    int   toks[8];
-    int   slots[8];
-    float ws[8];
-#pragma unroll
-    for (int t = 0; t < 8; ++t) {
-        if (t < cnt) {
-            const int r = exp_tok_list[u * 8 + t];
-            toks[t]  = r;
-            slots[t] = exp_tok_slot[u * 8 + r];
-            ws[t]    = exp_tok_w[u * 8 + r];
-        } else {
-            toks[t]  = 0;
-            slots[t] = 0;
-            ws[t]    = 0.0f;
-        }
-    }
+    const int ex      = unique_exp[u];
+    const int cnt_raw = exp_tok_cnt[u];
+    const int cnt     = (cnt_raw < MAX_T) ? cnt_raw : MAX_T;
 
     const int row_in_blk = threadIdx.x >> 3;
     const int g          = threadIdx.x & 7;
@@ -414,27 +409,48 @@ verify_moe_dn_iq_kernel(const uint8_t * __restrict__ p0,
     const uint8_t * p1_row = (T::P1B > 0) ? (p1 + blk_row * T::P1B) : nullptr;
     const __half  * d_row  = T::HAS_D ? (d_in + blk_row) : nullptr;
 
-    float acc[8] = {};
-    for (int s8 = g; s8 < NSUB8; s8 += LPR) {
-        const int k0 = s8 << 3;
-        float4 w0, w1;
-        iq_dev::dequant_row_k8<Q>(p0_row, p1_row, d_row, k0, w0, w1);
+    #pragma unroll 1
+    for (int t0 = 0; t0 < cnt; t0 += T_CHUNK) {
+        const int tc = (cnt - t0 < T_CHUNK) ? (cnt - t0) : T_CHUNK;
+        int   toks[T_CHUNK];
+        int   slots[T_CHUNK];
+        float ws[T_CHUNK];
 #pragma unroll
-        for (int t = 0; t < 8; ++t) {
-            if (t >= cnt) break;
-            const float4 * a4 = reinterpret_cast<const float4 *>(
-                act + (size_t) (toks[t] * TOP_K + slots[t]) * N_FF_EXP + k0);
-            acc[t] = dot4_acc(w0, a4[0], acc[t]);
-            acc[t] = dot4_acc(w1, a4[1], acc[t]);
+        for (int t = 0; t < T_CHUNK; ++t) {
+            if (t < tc) {
+                const int r = exp_tok_list[u * MAX_T + t0 + t];
+                toks[t]  = r;
+                slots[t] = exp_tok_slot[u * MAX_T + r];
+                ws[t]    = exp_tok_w[u * MAX_T + r];
+            } else {
+                toks[t]  = 0;
+                slots[t] = 0;
+                ws[t]    = 0.0f;
+            }
         }
-    }
+        float acc[T_CHUNK] = {};
+        #pragma unroll 1
+        for (int s8 = g; s8 < NSUB8; s8 += LPR) {
+            const int k0 = s8 << 3;
+            float4 w0, w1;
+            iq_dev::dequant_row_k8<Q>(p0_row, p1_row, d_row, k0, w0, w1);
+#pragma unroll
+            for (int t = 0; t < T_CHUNK; ++t) {
+                if (t >= tc) break;
+                const float4 * a4 = reinterpret_cast<const float4 *>(
+                    act + (size_t) (toks[t] * TOP_K + slots[t]) * N_FF_EXP + k0);
+                acc[t] = dot4_acc(w0, a4[0], acc[t]);
+                acc[t] = dot4_acc(w1, a4[1], acc[t]);
+            }
+        }
 
 #pragma unroll
-    for (int t = 0; t < 8; ++t) {
-        if (t >= cnt) break;
-        const float s = group_reduce_sum<LPR>(acc[t]);
-        if (g == 0) {
-            buf_slot[(size_t) (toks[t] * TOP_K + slots[t]) * N_EMBD + row] = s * ws[t];
+        for (int t = 0; t < T_CHUNK; ++t) {
+            if (t >= tc) break;
+            const float s = group_reduce_sum<LPR>(acc[t]);
+            if (g == 0) {
+                buf_slot[(size_t) (toks[t] * TOP_K + slots[t]) * N_EMBD + row] = s * ws[t];
+            }
         }
     }
 }

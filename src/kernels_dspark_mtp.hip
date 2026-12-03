@@ -78,6 +78,38 @@ void launch_dspark_set_params(DSparkDraftParams * d_dp, DSparkDraftParams val,
     dsg_set_params_kernel<<<1, 1, 0, stream>>>(d_dp, val);
 }
 
+static __global__ void dsg_set_params_n_kernel(DSparkDraftNParams * dst, DSparkDraftNParams val) {
+    *dst = val;
+}
+
+void launch_dspark_set_params_n(DSparkDraftNParams * d_dpn, DSparkDraftNParams val,
+                                hipStream_t stream) {
+    dsg_set_params_n_kernel<<<1, 1, 0, stream>>>(d_dpn, val);
+}
+
+static __global__ void dsg_set_batch_commit_params_kernel(DSparkBatchCommitParams * dst,
+                                                          DSparkBatchCommitParams val) {
+    *dst = val;
+}
+
+void launch_dspark_set_batch_commit_params(DSparkBatchCommitParams * d_bcp,
+                                           DSparkBatchCommitParams val,
+                                           hipStream_t stream) {
+    dsg_set_batch_commit_params_kernel<<<1, 1, 0, stream>>>(d_bcp, val);
+}
+
+static __global__ __launch_bounds__(256) void dsg_rewind_ctx_pos_kernel(
+        int32_t * __restrict__ ctx_pos, int new_len) {
+    for (int i = (int)threadIdx.x; i < DSG_WINDOW; i += (int)blockDim.x) {
+        if (ctx_pos[i] >= new_len) ctx_pos[i] = -1;
+    }
+}
+
+void launch_dspark_rewind_ctx_pos(int32_t * ctx_pos, int new_len, hipStream_t stream) {
+    if (!ctx_pos) return;
+    dsg_rewind_ctx_pos_kernel<<<1, 256, 0, stream>>>(ctx_pos, new_len);
+}
+
 // ---------------------------------------------------------------------------
 // Load-time: BF16 -> SoA Q8_0, shortlist gather, FP64 fold
 // ---------------------------------------------------------------------------
@@ -241,12 +273,13 @@ static constexpr int DSG_GTILE = 256;  // dims staged per LDS tile (8 blocks)
 static constexpr int DSG_GT4   = DSG_GTILE / 4;      // float4 per row per tile
 static constexpr int DSG_GTP   = (DSG_GT4 / 8) * 9;  // padded float4 per row (bank-conflict-free)
 
-template <int MODE>  // 0 = static m/rows, 1 = dp->head_rows, 2 = m = dp->ncommit
+template <int MODE>  // 0 = static m/rows, 1 = *d_rows_limit, 2 = m = dp->ncommit
 static __global__ __launch_bounds__(256) void dsg_gemv_kernel(
         const int8_t * __restrict__ qs, const __half * __restrict__ dd,
         const void * __restrict__ x, int xstride, const bool x_bf16,
         int m, float * __restrict__ y, int ystride, int rows, int K,
-        const DSparkDraftParams * __restrict__ dp) {
+        const DSparkDraftParams * __restrict__ dp,
+        const int32_t * __restrict__ d_rows_limit) {
     constexpr int NW = 8, LPR = 8, RPW = 4;
     // 8 float4 per 32-dim weight block, padded to 9 -> the 8 lane groups of a
     // warp hit banks 0,4,8,...,28 (0 conflicts) instead of all hitting 0..3.
@@ -257,8 +290,9 @@ static __global__ __launch_bounds__(256) void dsg_gemv_kernel(
     const int rofs = warp * RPW + lane / LPR;
     const int nb = K / 32;
     const int step = gridDim.x * (NW * RPW);
-    if (MODE == 1 && dp != nullptr) rows = dp->head_rows;
+    if (MODE == 1 && d_rows_limit != nullptr) rows = *d_rows_limit;
     if (MODE == 2) m = dp->ncommit;
+    if (MODE == 3) m = *d_rows_limit;
     const uint16_t * xb16 = reinterpret_cast<const uint16_t *>(x);
     const float * xf = reinterpret_cast<const float *>(x);
 
@@ -330,18 +364,75 @@ void launch_dspark_gemv(const SoaQ8Matrix & W, const void * x_rows, int xstride,
                         const DSparkDraftParams * dp, int mode, int rows_static) {
     if (W.rows <= 0 || m <= 0) return;
     const int rows = (rows_static > 0) ? rows_static : W.rows;
+    if (mode == 0 && x_bf16 && m > DSG_BLOCK) {
+        launch_soa_q8_bf16_gemm_wmma(W, 0, rows,
+                                     reinterpret_cast<const uint16_t *>(x_rows),
+                                     xstride, y, ystride, m, stream, nullptr);
+        return;
+    }
     const int blocks = (rows + 31) / 32;
     const int grid = blocks < 96 * 16 ? blocks : 96 * 16;
     if (mode == 1) {
+        const int32_t * d_lim = dp ? &dp->head_rows : nullptr;
         dsg_gemv_kernel<1><<<grid, 256, 0, stream>>>(W.qs, W.d, x_rows, xstride, x_bf16,
-                                                     m, y, ystride, rows, W.K, dp);
+                                                     m, y, ystride, rows, W.K, nullptr, d_lim);
     } else if (mode == 2) {
         dsg_gemv_kernel<2><<<grid, 256, 0, stream>>>(W.qs, W.d, x_rows, xstride, x_bf16,
-                                                     m, y, ystride, rows, W.K, dp);
+                                                     m, y, ystride, rows, W.K, dp, nullptr);
     } else {
         dsg_gemv_kernel<0><<<grid, 256, 0, stream>>>(W.qs, W.d, x_rows, xstride, x_bf16,
-                                                     m, y, ystride, rows, W.K, nullptr);
+                                                     m, y, ystride, rows, W.K, nullptr, nullptr);
     }
+}
+
+void launch_dspark_gemv_batch_commit(const SoaQ8Matrix & W, const uint16_t * x_bf16,
+                                     int xstride, float * y, int ystride,
+                                     const DSparkBatchCommitParams * bcp,
+                                     hipStream_t stream) {
+    if (W.rows <= 0 || bcp == nullptr) return;
+    const int rows = W.rows;
+    const int blocks = (rows + 31) / 32;
+    const int grid = blocks < 96 * 16 ? blocks : 96 * 16;
+    dsg_gemv_kernel<3><<<grid, 256, 0, stream>>>(W.qs, W.d, x_bf16, xstride, true,
+                                                 DSG_BLOCK, y, ystride, rows, W.K,
+                                                 nullptr, &bcp->n_rows);
+}
+
+void launch_dspark_gemv_shortlist(const SoaQ8Matrix & W, const uint16_t * x_bf16,
+                                  int xstride, int m, float * y, int ystride,
+                                  int rows_static, const int32_t * d_head_rows,
+                                  hipStream_t stream) {
+    if (W.rows <= 0 || m <= 0) return;
+    const int rows = (rows_static > 0) ? rows_static : W.rows;
+    if (m > DSG_BLOCK) {
+        launch_soa_q8_bf16_gemm_wmma(W, 0, rows, x_bf16, xstride, y, ystride,
+                                     m, stream, d_head_rows);
+        return;
+    }
+    const int blocks = (rows + 31) / 32;
+    const int grid = blocks < 96 * 16 ? blocks : 96 * 16;
+    dsg_gemv_kernel<1><<<grid, 256, 0, stream>>>(W.qs, W.d, x_bf16, xstride, true,
+                                                 m, y, ystride, rows, W.K, nullptr, d_head_rows);
+}
+
+static __global__ __launch_bounds__(256) void dsg_gather_pred_rows_kernel(
+        const uint16_t * __restrict__ xn, uint16_t * __restrict__ h_pred) {
+    const int g  = blockIdx.x; // 0..DSG_GAMMA-1
+    const int si = blockIdx.y; // 0..n_active-1
+    const uint4 * src = reinterpret_cast<const uint4 *>(
+        xn + (size_t)(si * DSG_BLOCK + 1 + g) * DSG_H);
+    uint4 * dst = reinterpret_cast<uint4 *>(
+        h_pred + (size_t)(si * DSG_GAMMA + g) * DSG_H);
+    constexpr int N4 = DSG_H / 8; // 288 uint4s per row
+    for (int i = (int)threadIdx.x; i < N4; i += 256) {
+        dst[i] = src[i];
+    }
+}
+
+void launch_dspark_gather_pred_rows(const uint16_t * xn, uint16_t * h_pred,
+                                    int n_active, hipStream_t stream) {
+    if (n_active <= 0) return;
+    dsg_gather_pred_rows_kernel<<<dim3(DSG_GAMMA, n_active), 256, 0, stream>>>(xn, h_pred);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,11 +495,12 @@ static __global__ __launch_bounds__(DSG_ROW_THREADS) void dsg_mix_rmsnorm_kernel
     int rsrc = r;          // source row
     if (mode == 1) {
         if (r >= dp->ncommit) return;
+        rsrc = dp->row_off + r;
     } else if (mode == 2) {
-        // one output row (the drafter's f_rnn state) read from row ncommit-1
+        // one output row (the drafter's per-slot f_rnn state) read from row row_off + ncommit - 1
         if (blockIdx.x != 0) return;
-        rsrc = dp->ncommit - 1;
-        r = 0;
+        rsrc = dp->row_off + dp->ncommit - 1;
+        r = dp->slot;
     }
     (void)n_dyn;
     const int c = 8 * threadIdx.x;
@@ -444,18 +536,66 @@ void launch_dspark_mix_rmsnorm(const uint16_t * feats, int n, const uint16_t * a
     dsg_mix_rmsnorm_kernel<<<n, DSG_ROW_THREADS, 0, stream>>>(feats, alpha, w, out, n, dp, mode);
 }
 
-static __global__ __launch_bounds__(DSG_ROW_THREADS) void dsg_embed_block_kernel(
+static __global__ __launch_bounds__(DSG_ROW_THREADS) void dsg_mix_rmsnorm_batch_kernel(
+        const uint16_t * __restrict__ feats, const uint16_t * __restrict__ alpha,
+        const uint16_t * __restrict__ w, uint16_t * __restrict__ out,
+        const DSparkBatchCommitParams * __restrict__ bcp, const bool rnn_update) {
+    __shared__ DsgScratch sc;
+    const int idx = blockIdx.x;
+    if (idx >= bcp->n_rows) return;
+    if (rnn_update && (((bcp->rnn_mask >> idx) & 1u) == 0u)) return;
+    const int rsrc = bcp->src_row[idx];
+    const int rdst = rnn_update ? bcp->slot[idx] : idx;
+    const int c = 8 * threadIdx.x;
+    float a[4];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) a[j] = dsg_bf2f(alpha[j]);
+    const uint4 wv = *reinterpret_cast<const uint4 *>(w + c);
+    float m[8];
+    #pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float x[8];
+        dsg_load8(feats + (size_t)rsrc * 4 * DSG_H + (size_t)j * DSG_H + c, x);
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) m[i] = (j == 0) ? __fmul_rn(x[i], a[0]) : __fadd_rn(m[i], __fmul_rn(x[i], a[j]));
+    }
+    const float rs = dsg_rms_scale(m, sc);
+    const uint32_t ww[4] = {wv.x, wv.y, wv.z, wv.w};
+    float y[8];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const float w0 = dsg_bf2f((uint16_t)(ww[i] & 0xffffu));
+        const float w1 = dsg_bf2f((uint16_t)(ww[i] >> 16));
+        y[2 * i]     = __fmul_rn(__fmul_rn(m[2 * i], rs), w0);
+        y[2 * i + 1] = __fmul_rn(__fmul_rn(m[2 * i + 1], rs), w1);
+    }
+    dsg_store8(out + (size_t)rdst * DSG_H + c, y);
+}
+
+void launch_dspark_mix_rmsnorm_batch(const uint16_t * feats, const uint16_t * alpha,
+                                     const uint16_t * w, uint16_t * out,
+                                     const DSparkBatchCommitParams * bcp,
+                                     bool rnn_update, hipStream_t stream) {
+    if (bcp == nullptr) return;
+    dsg_mix_rmsnorm_batch_kernel<<<DSG_BLOCK, DSG_ROW_THREADS, 0, stream>>>(
+        feats, alpha, w, out, bcp, rnn_update);
+}
+
+static __global__ __launch_bounds__(DSG_ROW_THREADS) void dsg_embed_block_nslot_kernel(
         const int8_t * __restrict__ emb_q, const __half * __restrict__ emb_d,
         const float * __restrict__ embed_norm, const uint16_t * __restrict__ mask_embed,
-        const uint16_t * __restrict__ in_norm, int anchor,
+        const uint16_t * __restrict__ in_norm, DSparkDraftNParams val,
         uint16_t * __restrict__ res, uint16_t * __restrict__ xn,
         uint64_t * __restrict__ picks,
-        const DSparkDraftParams * __restrict__ dp) {
+        const DSparkDraftNParams * __restrict__ dpn) {
     __shared__ DsgScratch sc;
-    if (dp != nullptr) anchor = dp->anchor;
-    const int r = blockIdx.x, c = 8 * threadIdx.x;
+    const int r_local = blockIdx.x;
+    const int si      = blockIdx.y;
+    const int r       = si * DSG_BLOCK + r_local;
+    const int anchor  = (dpn != nullptr) ? dpn->anchor[si] : val.anchor[si];
+    const int c       = 8 * threadIdx.x;
     float x[8];
-    if (r == 0) {
+    if (r_local == 0) {
         const int nb = DSG_H / 32;
         const int b = c / 32;
         const float sc_q = __half2float(emb_d[(size_t)anchor * nb + b]);
@@ -483,16 +623,19 @@ static __global__ __launch_bounds__(DSG_ROW_THREADS) void dsg_embed_block_kernel
         y[2 * i + 1] = __fmul_rn(__fmul_rn(x[2 * i + 1], rs), dsg_bf2f((uint16_t)(ww[i] >> 16)));
     }
     dsg_store8(xn + (size_t)r * DSG_H + c, y);
-    if (r == 0 && threadIdx.x < DSG_GAMMA) picks[threadIdx.x] = 0ull;
+    if (r_local == 0 && threadIdx.x < DSG_GAMMA) {
+        picks[(size_t)si * DSG_GAMMA + threadIdx.x] = 0ull;
+    }
 }
 
-void launch_dspark_embed_block(const SoaQ8Matrix & tok_embd, const float * embed_norm,
-                               const uint16_t * mask_embed, const uint16_t * in_norm,
-                               int anchor, uint16_t * res, uint16_t * xn,
-                               uint64_t * picks, hipStream_t stream,
-                               const DSparkDraftParams * dp) {
-    dsg_embed_block_kernel<<<DSG_BLOCK, DSG_ROW_THREADS, 0, stream>>>(
-        tok_embd.qs, tok_embd.d, embed_norm, mask_embed, in_norm, anchor, res, xn, picks, dp);
+void launch_dspark_embed_block_nslot(const SoaQ8Matrix & tok_embd, const float * embed_norm,
+                                     const uint16_t * mask_embed, const uint16_t * in_norm,
+                                     int n_active, DSparkDraftNParams val,
+                                     uint16_t * res, uint16_t * xn, uint64_t * picks,
+                                     hipStream_t stream, const DSparkDraftNParams * dpn) {
+    if (n_active <= 0) return;
+    dsg_embed_block_nslot_kernel<<<dim3(DSG_BLOCK, n_active), DSG_ROW_THREADS, 0, stream>>>(
+        tok_embd.qs, tok_embd.d, embed_norm, mask_embed, in_norm, val, res, xn, picks, dpn);
 }
 
 // One head row of 128 values, one per thread: bf16(rms(x) * w) then NeoX RoPE.
@@ -533,11 +676,10 @@ static __device__ __forceinline__ void dsg_store_q8_scalar(float x, int8_t * qs,
     qs[at] = (int8_t)(qf > 127.0f ? 127.0f : (qf < -127.0f ? -127.0f : qf));
 }
 
-// Commit: kv f32 [n, 2048] rows -> cache (BF16 local / Q8_0 global), grid (n, 8)
-static __global__ __launch_bounds__(DSG_HD) void dsg_ctx_kv_store_kernel(
+// Commit: kv f32 [n, 2048] rows -> slot's cache (BF16 local / Q8_0 global), grid (n, 8)
+static __global__ __launch_bounds__(DSG_HD) void dsg_ctx_kv_store_slot_kernel(
         const float * __restrict__ kv, int start, int size, const uint16_t * __restrict__ k_norm,
-        bool local, int8_t * __restrict__ k_qs, __half * __restrict__ k_d,
-        int8_t * __restrict__ v_qs, __half * __restrict__ v_d, int32_t * __restrict__ ctx_pos,
+        bool local, int sl, DSparkLayerCtxPtrs ctx_ptrs,
         const DSparkDraftParams * __restrict__ dp) {
     __shared__ DsgScratch sc;
     __shared__ float pair[DSG_HD];
@@ -545,47 +687,94 @@ static __global__ __launch_bounds__(DSG_HD) void dsg_ctx_kv_store_kernel(
     if (dp != nullptr) {
         if (r >= dp->ncommit) return;
         start = dp->pos;
+        sl    = dp->slot;
     }
+    int8_t  * k_qs    = ctx_ptrs.k[sl];
+    __half  * k_d     = ctx_ptrs.d[sl];
+    int8_t  * v_qs    = ctx_ptrs.v[sl];
+    __half  * v_d     = ctx_ptrs.vd[sl];
+    int32_t * ctx_pos = ctx_ptrs.pos[sl];
     const int pos = start + r;
-    const int slot = local ? (pos % DSG_WINDOW) : (pos % size);
+    const int ring_idx = local ? (pos % DSG_WINDOW) : (pos % size);
     const float * row = kv + (size_t)r * 2 * DSG_KVDIM;
     const float k = dsg_norm_rope_head(row[g * DSG_HD + d], k_norm, pos, sc, pair);
     const float v = row[DSG_KVDIM + g * DSG_HD + d];
-    const size_t at = ((size_t)slot * DSG_KVH + g) * DSG_HD + d;
+    const size_t at = ((size_t)ring_idx * DSG_KVH + g) * DSG_HD + d;
     if (local) {
         reinterpret_cast<uint16_t *>(k_qs)[at] = dsg_f2bf(k);
         reinterpret_cast<uint16_t *>(v_qs)[at] = dsg_f2bf(v);
     } else {
-        const size_t dat = ((size_t)slot * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32);
+        const size_t dat = ((size_t)ring_idx * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32);
         dsg_store_q8_scalar(k, k_qs, k_d, at, dat);
         dsg_store_q8_scalar(v, v_qs, v_d, at, dat);
     }
-    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[slot] = pos;
+    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[ring_idx] = pos;
 }
 
-void launch_dspark_ctx_kv_store(const float * kv, int n, int start, int size,
-                                const uint16_t * k_norm, bool local,
-                                int8_t * k_qs, __half * k_d, int8_t * v_qs, __half * v_d,
-                                int32_t * ctx_pos, hipStream_t stream,
-                                const DSparkDraftParams * dp) {
+void launch_dspark_ctx_kv_store_slot(const float * kv, int n, int start, int size,
+                                     const uint16_t * k_norm, bool local,
+                                     int slot, DSparkLayerCtxPtrs ctx_ptrs,
+                                     hipStream_t stream, const DSparkDraftParams * dp) {
     if (n <= 0) return;
-    dsg_ctx_kv_store_kernel<<<dim3(n, DSG_KVH), DSG_HD, 0, stream>>>(
-        kv, start, size, k_norm, local, k_qs, k_d, v_qs, v_d, ctx_pos, dp);
+    dsg_ctx_kv_store_slot_kernel<<<dim3(n, DSG_KVH), DSG_HD, 0, stream>>>(
+        kv, start, size, k_norm, local, slot, ctx_ptrs, dp);
 }
 
-// qkv_rope: grid (8 rows, 24 q + 8 k + 8 v)
-static __global__ __launch_bounds__(DSG_HD) void dsg_qkv_rope_kernel(
-        const float * __restrict__ qkv, const uint16_t * __restrict__ q_norm,
-        const uint16_t * __restrict__ k_norm, int P, uint16_t * __restrict__ q_out,
-        bool local, int size, int8_t * __restrict__ k_qs, __half * __restrict__ k_d,
-        int8_t * __restrict__ v_qs, __half * __restrict__ v_d,
-        const DSparkDraftParams * __restrict__ dp) {
+static __global__ __launch_bounds__(DSG_HD) void dsg_ctx_kv_store_batch_kernel(
+        const float * __restrict__ kv, int size, const uint16_t * __restrict__ k_norm,
+        bool local, DSparkLayerCtxPtrs ctx_ptrs,
+        const DSparkBatchCommitParams * __restrict__ bcp) {
     __shared__ DsgScratch sc;
     __shared__ float pair[DSG_HD];
-    const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
-    if (dp != nullptr) P = dp->pos;
-    const int pos = P + r;
-    const int slot = local ? (DSG_WINDOW + r) : (pos % size);
+    const int r = blockIdx.x, g = blockIdx.y, d = threadIdx.x;
+    if (r >= bcp->n_rows) return;
+    const int sl  = bcp->slot[r];
+    const int pos = bcp->pos[r];
+    int8_t  * k_qs    = ctx_ptrs.k[sl];
+    __half  * k_d     = ctx_ptrs.d[sl];
+    int8_t  * v_qs    = ctx_ptrs.v[sl];
+    __half  * v_d     = ctx_ptrs.vd[sl];
+    int32_t * ctx_pos = ctx_ptrs.pos[sl];
+    const int ring_idx = local ? (pos % DSG_WINDOW) : (pos % size);
+    const float * row = kv + (size_t)r * 2 * DSG_KVDIM;
+    const float k = dsg_norm_rope_head(row[g * DSG_HD + d], k_norm, pos, sc, pair);
+    const float v = row[DSG_KVDIM + g * DSG_HD + d];
+    const size_t at = ((size_t)ring_idx * DSG_KVH + g) * DSG_HD + d;
+    if (local) {
+        reinterpret_cast<uint16_t *>(k_qs)[at] = dsg_f2bf(k);
+        reinterpret_cast<uint16_t *>(v_qs)[at] = dsg_f2bf(v);
+    } else {
+        const size_t dat = ((size_t)ring_idx * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32);
+        dsg_store_q8_scalar(k, k_qs, k_d, at, dat);
+        dsg_store_q8_scalar(v, v_qs, v_d, at, dat);
+    }
+    if (ctx_pos != nullptr && g == 0 && d == 0) ctx_pos[ring_idx] = pos;
+}
+
+void launch_dspark_ctx_kv_store_batch(const float * kv, int size,
+                                      const uint16_t * k_norm, bool local,
+                                      DSparkLayerCtxPtrs ctx_ptrs,
+                                      const DSparkBatchCommitParams * bcp,
+                                      hipStream_t stream) {
+    if (bcp == nullptr) return;
+    dsg_ctx_kv_store_batch_kernel<<<dim3(DSG_BLOCK, DSG_KVH), DSG_HD, 0, stream>>>(
+        kv, size, k_norm, local, ctx_ptrs, bcp);
+}
+
+// qkv_rope_nslot: grid (8 rows, 24 q + 8 k + 8 v, n_active)
+static __global__ __launch_bounds__(DSG_HD) void dsg_qkv_rope_nslot_kernel(
+        const float * __restrict__ qkv, const uint16_t * __restrict__ q_norm,
+        const uint16_t * __restrict__ k_norm, DSparkDraftNParams val,
+        uint16_t * __restrict__ q_out, bool local, int size,
+        DSparkLayerCtxPtrs ctx_ptrs, const DSparkDraftNParams * __restrict__ dpn) {
+    __shared__ DsgScratch sc;
+    __shared__ float pair[DSG_HD];
+    const int r_local = blockIdx.x, h = blockIdx.y, si = blockIdx.z, d = threadIdx.x;
+    const int P  = (dpn != nullptr) ? dpn->pos[si]  : val.pos[si];
+    const int sl = (dpn != nullptr) ? dpn->slot[si] : val.slot[si];
+    const int r  = si * DSG_BLOCK + r_local;
+    const int pos = P + r_local;
+    const int ring_idx = local ? (DSG_WINDOW + r_local) : (pos % size);
     const float * row = qkv + (size_t)r * DSG_QKV;
     if (h < DSG_HEADS) {
         const float qv = dsg_norm_rope_head(row[h * DSG_HD + d], q_norm, pos, sc, pair);
@@ -593,25 +782,30 @@ static __global__ __launch_bounds__(DSG_HD) void dsg_qkv_rope_kernel(
     } else if (h < DSG_HEADS + DSG_KVH) {
         const int g = h - DSG_HEADS;
         const float k = dsg_norm_rope_head(row[DSG_QDIM + g * DSG_HD + d], k_norm, pos, sc, pair);
-        const size_t at = ((size_t)slot * DSG_KVH + g) * DSG_HD + d;
+        const size_t at = ((size_t)ring_idx * DSG_KVH + g) * DSG_HD + d;
+        int8_t * k_qs = ctx_ptrs.k[sl];
         if (local) reinterpret_cast<uint16_t *>(k_qs)[at] = dsg_f2bf(k);
-        else dsg_store_q8_scalar(k, k_qs, k_d, at, ((size_t)slot * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32));
+        else dsg_store_q8_scalar(k, k_qs, ctx_ptrs.d[sl], at,
+                                 ((size_t)ring_idx * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32));
     } else {
         const int g = h - DSG_HEADS - DSG_KVH;
         const float v = row[DSG_QDIM + DSG_KVDIM + g * DSG_HD + d];
-        const size_t at = ((size_t)slot * DSG_KVH + g) * DSG_HD + d;
+        const size_t at = ((size_t)ring_idx * DSG_KVH + g) * DSG_HD + d;
+        int8_t * v_qs = ctx_ptrs.v[sl];
         if (local) reinterpret_cast<uint16_t *>(v_qs)[at] = dsg_f2bf(v);
-        else dsg_store_q8_scalar(v, v_qs, v_d, at, ((size_t)slot * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32));
+        else dsg_store_q8_scalar(v, v_qs, ctx_ptrs.vd[sl], at,
+                                 ((size_t)ring_idx * DSG_KVH + g) * (DSG_HD / 32) + (size_t)(d / 32));
     }
 }
 
-void launch_dspark_qkv_rope(const float * qkv, const uint16_t * q_norm,
-                            const uint16_t * k_norm, int P, uint16_t * q_out,
-                            bool local, int size,
-                            int8_t * k_qs, __half * k_d, int8_t * v_qs, __half * v_d,
-                            hipStream_t stream, const DSparkDraftParams * dp) {
-    dsg_qkv_rope_kernel<<<dim3(DSG_BLOCK, DSG_HEADS + 2 * DSG_KVH), DSG_HD, 0, stream>>>(
-        qkv, q_norm, k_norm, P, q_out, local, size, k_qs, k_d, v_qs, v_d, dp);
+void launch_dspark_qkv_rope_nslot(const float * qkv, const uint16_t * q_norm,
+                                  const uint16_t * k_norm, int n_active,
+                                  DSparkDraftNParams val, bool local, int size,
+                                  DSparkLayerCtxPtrs ctx_ptrs, uint16_t * q_out,
+                                  hipStream_t stream, const DSparkDraftNParams * dpn) {
+    if (n_active <= 0) return;
+    dsg_qkv_rope_nslot_kernel<<<dim3(DSG_BLOCK, DSG_HEADS + 2 * DSG_KVH, n_active), DSG_HD, 0, stream>>>(
+        qkv, q_norm, k_norm, val, q_out, local, size, ctx_ptrs, dpn);
 }
 
 // ---------------------------------------------------------------------------
@@ -645,30 +839,34 @@ int64_t dspark_attention_ws_floats(int nkeys) {
     return (int64_t)chunks * DSG_KVH * DSG_NQ * (DSG_HD + 2);
 }
 
-// ws layout: o[chunk][g][q][128], then ml[chunk][g][q][2]
-static __global__ __launch_bounds__(768) void dsg_attn_partial_kernel(
-        const uint16_t * __restrict__ q, int nkeys, int chunk, int n_chunks,
-        bool local, int size, const int8_t * __restrict__ k_qs, const __half * __restrict__ k_d,
-        const int8_t * __restrict__ v_qs, const __half * __restrict__ v_d,
-        const int32_t * __restrict__ ctx_pos, int P, float * __restrict__ ws,
-        const DSparkDraftParams * __restrict__ dp) {
+// ws layout per active slot si: o[chunk][g][q][128], then ml[chunk][g][q][2]
+static __global__ __launch_bounds__(768) void dsg_attn_partial_nslot_kernel(
+        const uint16_t * __restrict__ q, int chunk, int n_chunks,
+        bool local, DSparkLayerCtxPtrs ctx_ptrs, DSparkDraftNParams val,
+        float * __restrict__ ws, const DSparkDraftNParams * __restrict__ dpn) {
     __shared__ float s_k[DSG_ATT_TILE][DSG_HD];
     __shared__ float s_v[DSG_ATT_TILE][DSG_HD];
     __shared__ int s_valid[DSG_ATT_TILE];
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int ci = blockIdx.x, g = blockIdx.y;
+    const int ci = blockIdx.x, g = blockIdx.y, si = blockIdx.z;
     const int hh = warp / DSG_BLOCK;      // query head within the kv group (0..2)
     const int row = warp % DSG_BLOCK;
     const int h = g * (DSG_HEADS / DSG_KVH) + hh;
+    const int P     = (dpn != nullptr) ? dpn->pos[si]          : val.pos[si];
+    const int sl    = (dpn != nullptr) ? dpn->slot[si]         : val.slot[si];
+    const int nkeys = local ? (DSG_WINDOW + DSG_BLOCK)
+                            : ((dpn != nullptr) ? dpn->nkeys_global[si] : val.nkeys_global[si]);
+    const int8_t  * k_qs    = ctx_ptrs.k[sl];
+    const __half  * k_d     = ctx_ptrs.d[sl];
+    const int8_t  * v_qs    = ctx_ptrs.v[sl];
+    const __half  * v_d     = ctx_ptrs.vd[sl];
+    const int32_t * ctx_pos = ctx_ptrs.pos[sl];
+
     const int k0 = ci * chunk;
-    if (dp != nullptr) {
-        P = dp->pos;
-        nkeys = local ? (DSG_WINDOW + DSG_BLOCK) : dp->nkeys_global;
-    }
     const int k1 = min(k0 + chunk, nkeys);
 
     // this lane's 4 query dims
-    const uint16_t * qrow = q + ((size_t)row * DSG_HEADS + h) * DSG_HD;
+    const uint16_t * qrow = q + ((size_t)(si * DSG_BLOCK + row) * DSG_HEADS + h) * DSG_HD;
     float qv[4];
     #pragma unroll
     for (int j = 0; j < 4; ++j) qv[j] = dsg_bf2f(qrow[lane * 4 + j]);
@@ -746,25 +944,32 @@ static __global__ __launch_bounds__(768) void dsg_attn_partial_kernel(
         __syncthreads();
     }
 
+    const size_t ws_stride = (size_t)n_chunks * DSG_KVH * DSG_NQ * (DSG_HD + 2);
+    float * ws_si = ws + (size_t)si * ws_stride;
     const size_t base = ((size_t)ci * DSG_KVH + g) * DSG_NQ + (size_t)(hh * DSG_BLOCK + row);
-    float * wo = ws + base * DSG_HD;
+    float * wo = ws_si + base * DSG_HD;
     #pragma unroll
     for (int e = 0; e < 4; ++e) wo[lane * 4 + e] = o[e];
-    float * wm = ws + (size_t)n_chunks * DSG_KVH * DSG_NQ * DSG_HD + base * 2;
+    float * wm = ws_si + (size_t)n_chunks * DSG_KVH * DSG_NQ * DSG_HD + base * 2;
     if (lane == 0) { wm[0] = m_run; wm[1] = l_run; }
 }
 
-// combine: grid = 24 * 8 = 192, block 32
-static __global__ __launch_bounds__(32) void dsg_attn_combine_kernel(
-        const float * __restrict__ ws, int n_chunks, int chunk, int nkeys,
-        uint16_t * __restrict__ out) {
+// combine: grid = (24 * 8 = 192, n_active), block 32
+static __global__ __launch_bounds__(32) void dsg_attn_combine_nslot_kernel(
+        const float * __restrict__ ws, int n_chunks, int chunk, bool local,
+        DSparkDraftNParams val, uint16_t * __restrict__ out,
+        const DSparkDraftNParams * __restrict__ dpn) {
     const int lane = threadIdx.x;
     const int qi = blockIdx.x;                 // 0..191 = head * 8 + row
+    const int si = blockIdx.y;
     const int h = qi / DSG_BLOCK, row = qi % DSG_BLOCK;
     const int g = h / (DSG_HEADS / DSG_KVH);
-    // partials are [chunk][g][q][dim] with q = hh*8 + row
     const int qq = (h % (DSG_HEADS / DSG_KVH)) * DSG_BLOCK + row;
-    const float * mlo = ws + (size_t)n_chunks * DSG_KVH * DSG_NQ * DSG_HD;
+    const int nkeys = local ? (DSG_WINDOW + DSG_BLOCK)
+                            : ((dpn != nullptr) ? dpn->nkeys_global[si] : val.nkeys_global[si]);
+    const size_t ws_stride = (size_t)n_chunks * DSG_KVH * DSG_NQ * (DSG_HD + 2);
+    const float * ws_si = ws + (size_t)si * ws_stride;
+    const float * mlo = ws_si + (size_t)n_chunks * DSG_KVH * DSG_NQ * DSG_HD;
 
     float m_all = -INFINITY;
     for (int c = 0; c < n_chunks; ++c) {
@@ -784,37 +989,37 @@ static __global__ __launch_bounds__(32) void dsg_attn_combine_kernel(
         if (!(mc > -INFINITY)) continue;
         const float f = __expf(mc - m_all);
         l_sum += lc * f;
-        const float * oc = ws + base * DSG_HD;
+        const float * oc = ws_si + base * DSG_HD;
         #pragma unroll
         for (int e = 0; e < 4; ++e) o[e] = fmaf(oc[lane * 4 + e], f, o[e]);
     }
     const float inv = (l_sum > 0.0f) ? (1.0f / l_sum) : 0.0f;
-    uint16_t * dst = out + ((size_t)row * DSG_HEADS + h) * DSG_HD + lane * 4;
+    uint16_t * dst = out + ((size_t)(si * DSG_BLOCK + row) * DSG_HEADS + h) * DSG_HD + lane * 4;
     #pragma unroll
     for (int e = 0; e < 4; ++e) dst[e] = dsg_f2bf(o[e] * inv);
 }
 
-void launch_dspark_attention(const uint16_t * q, int nkeys, bool local, int size,
-                             const int8_t * k_qs, const __half * k_d,
-                             const int8_t * v_qs, const __half * v_d,
-                             const int32_t * ctx_pos, int P, float * ws,
-                             uint16_t * out, hipStream_t stream,
-                             const DSparkDraftParams * dp,
-                             int n_chunks_static, int chunk_static) {
+void launch_dspark_attention_nslot(const uint16_t * q, int n_active,
+                                   DSparkDraftNParams val, int nkeys_cap, bool local, int size,
+                                   DSparkLayerCtxPtrs ctx_ptrs, float * ws,
+                                   uint16_t * out, hipStream_t stream,
+                                   const DSparkDraftNParams * dpn,
+                                   int n_chunks_static, int chunk_static) {
+    if (n_active <= 0) return;
     (void)size;
     int n_chunks, chunk;
-    if (dp != nullptr) {
-        // graph-static split: the captured grid/chunk cover the bucket's maximum
-        // nkeys; the kernel reads the actual nkeys from dp and clamps k1.
+    if (dpn != nullptr) {
         n_chunks = n_chunks_static;
         chunk = chunk_static;
     } else {
-        n_chunks = dsg_att_chunks(nkeys);
-        chunk = (nkeys + n_chunks - 1) / n_chunks;
+        const int nk = local ? (DSG_WINDOW + DSG_BLOCK) : nkeys_cap;
+        n_chunks = dsg_att_chunks(nk);
+        chunk = (nk + n_chunks - 1) / n_chunks;
     }
-    dsg_attn_partial_kernel<<<dim3(n_chunks, DSG_KVH), 768, 0, stream>>>(
-        q, nkeys, chunk, n_chunks, local, size, k_qs, k_d, v_qs, v_d, ctx_pos, P, ws, dp);
-    dsg_attn_combine_kernel<<<DSG_HEADS * DSG_BLOCK, 32, 0, stream>>>(ws, n_chunks, chunk, nkeys, out);
+    dsg_attn_partial_nslot_kernel<<<dim3(n_chunks, DSG_KVH, n_active), 768, 0, stream>>>(
+        q, chunk, n_chunks, local, ctx_ptrs, val, ws, dpn);
+    dsg_attn_combine_nslot_kernel<<<dim3(DSG_HEADS * DSG_BLOCK, n_active), 32, 0, stream>>>(
+        ws, n_chunks, chunk, local, val, out, dpn);
 }
 
 // ---------------------------------------------------------------------------
@@ -890,13 +1095,13 @@ void launch_dspark_fill(float * x, int64_t n, float v, hipStream_t stream) {
 static __global__ __launch_bounds__(1024) void dsg_topk_kernel(
         const float * __restrict__ base, int V, const int32_t * __restrict__ map,
         float * __restrict__ cand_val, int32_t * __restrict__ cand_idx,
-        const DSparkDraftParams * __restrict__ dp, int stride) {
+        const int32_t * __restrict__ d_head_rows, int stride) {
     __shared__ uint32_t hist_hi[256];
     __shared__ uint32_t hist_lo[256];
     __shared__ int s_bin, s_above, s_T, s_ngt;
     __shared__ int s_cnt_gt[32], s_cnt_tie[32];
     __shared__ int s_off_gt[32], s_off_tie[32];
-    if (dp != nullptr) V = dp->head_rows;
+    if (d_head_rows != nullptr) V = *d_head_rows;
     const int row = blockIdx.x;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const float * x = base + (size_t)row * stride;
@@ -1000,22 +1205,30 @@ static __global__ __launch_bounds__(1024) void dsg_topk_kernel(
 void launch_dspark_topk_candidates(const float * base, int rows, int V,
                                    const int32_t * map, float * cand_val,
                                    int32_t * cand_idx, float * ws, hipStream_t stream,
-                                   const DSparkDraftParams * dp, int stride) {
+                                   const int32_t * d_head_rows, int stride) {
     if (rows <= 0) return;
     (void)ws;
-    dsg_topk_kernel<<<rows, 1024, 0, stream>>>(base, V, map, cand_val, cand_idx, dp,
+    dsg_topk_kernel<<<rows, 1024, 0, stream>>>(base, V, map, cand_val, cand_idx, d_head_rows,
                                                stride > 0 ? stride : V);
 }
 
-static __global__ __launch_bounds__(128) void dsg_markov_pre_kernel(
+static __global__ __launch_bounds__(128) void dsg_markov_pre_nslot_kernel(
         const uint16_t * __restrict__ rnn_w, const uint16_t * __restrict__ h,
-        const uint16_t * __restrict__ f_rnn, int gamma, float * __restrict__ part) {
+        const uint16_t * __restrict__ f_rnn, DSparkDraftNParams val,
+        int gamma, float * __restrict__ part,
+        const DSparkDraftNParams * __restrict__ dpn) {
     constexpr int PRE_COLS = 2 * DSG_H;         // 4608
     constexpr int PRE_CHUNKS = PRE_COLS / 8;    // 576 uint4 chunks
     constexpr int PER = PRE_CHUNKS / 32;        // 18
     const int row = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const int lane = threadIdx.x & 31;
+    const int si = blockIdx.y;
     if (row >= DSG_RNN_OUT) return;
+    const int sl = (dpn != nullptr) ? dpn->slot[si] : val.slot[si];
+    const uint16_t * h_si = h + (size_t)si * DSG_GAMMA * DSG_H;
+    const uint16_t * f_si = f_rnn + (size_t)sl * DSG_H;
+    float * part_si = part + (size_t)si * DSG_GAMMA * DSG_RNN_OUT;
+
     const uint16_t * wr = rnn_w + (size_t)row * DSG_RNN_IN + 2 * DSG_RANK;
     float acc[DSG_GAMMA];
     #pragma unroll
@@ -1029,13 +1242,13 @@ static __global__ __launch_bounds__(128) void dsg_markov_pre_kernel(
             for (int i = 0; i < DSG_GAMMA; ++i) {
                 if (i >= gamma) break;
                 float z[8];
-                dsg_load8(h + (size_t)i * DSG_H + col, z);
+                dsg_load8(h_si + (size_t)i * DSG_H + col, z);
                 #pragma unroll
                 for (int e = 0; e < 8; ++e) acc[i] = fmaf(w[e], z[e], acc[i]);
             }
         } else {
             float z[8];
-            dsg_load8(f_rnn + (col - DSG_H), z);
+            dsg_load8(f_si + (col - DSG_H), z);
             float s = 0.0f;
             #pragma unroll
             for (int e = 0; e < 8; ++e) s = fmaf(w[e], z[e], s);
@@ -1046,32 +1259,41 @@ static __global__ __launch_bounds__(128) void dsg_markov_pre_kernel(
     #pragma unroll
     for (int i = 0; i < DSG_GAMMA; ++i) {
         const float t = dsg_warp_sum(acc[i]);
-        if (lane == 0 && i < gamma) part[i * DSG_RNN_OUT + row] = t;
+        if (lane == 0 && i < gamma) part_si[i * DSG_RNN_OUT + row] = t;
     }
 }
 
-void launch_dspark_markov_pre(const uint16_t * rnn_w, const uint16_t * h,
-                              const uint16_t * f_rnn, int gamma, float * part,
-                              hipStream_t stream) {
-    dsg_markov_pre_kernel<<<(DSG_RNN_OUT * 32 + 127) / 128, 128, 0, stream>>>(
-        rnn_w, h, f_rnn, gamma, part);
+void launch_dspark_markov_pre_nslot(const uint16_t * rnn_w, const uint16_t * h,
+                                    const uint16_t * f_rnn, int n_active,
+                                    DSparkDraftNParams val, int gamma, float * part,
+                                    hipStream_t stream, const DSparkDraftNParams * dpn) {
+    if (n_active <= 0) return;
+    dsg_markov_pre_nslot_kernel<<<dim3((DSG_RNN_OUT * 32 + 127) / 128, n_active), 128, 0, stream>>>(
+        rnn_w, h, f_rnn, val, gamma, part, dpn);
 }
 
-// warp per state element j: rows j, 256 + j, 512 + j
-static __global__ __launch_bounds__(256) void dsg_markov_step_kernel(
+// warp per state element j: rows j, 256 + j, 512 + j, grid.y = n_active
+static __global__ __launch_bounds__(256) void dsg_markov_step_nslot_kernel(
         int i, const uint16_t * __restrict__ rnn_w, const uint16_t * __restrict__ rnn_b,
         const uint16_t * __restrict__ w1, const float * __restrict__ part,
         const uint64_t * __restrict__ picks, const int32_t * __restrict__ cand_idx,
-        int anchor, uint16_t * __restrict__ state, uint16_t * __restrict__ latent,
-        const DSparkDraftParams * __restrict__ dp) {
-    if (dp != nullptr) anchor = dp->anchor;
+        DSparkDraftNParams val, uint16_t * __restrict__ state, uint16_t * __restrict__ latent,
+        const DSparkDraftNParams * __restrict__ dpn) {
     const int j = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const int lane = threadIdx.x & 31;
+    const int si = blockIdx.y;
     if (j >= DSG_RANK) return;
+    const int anchor = (dpn != nullptr) ? dpn->anchor[si] : val.anchor[si];
+    const float    * part_si     = part     + (size_t)si * DSG_GAMMA * DSG_RNN_OUT;
+    const uint64_t * picks_si    = picks    + (size_t)si * DSG_GAMMA;
+    const int32_t  * cand_idx_si = cand_idx + (size_t)si * DSG_GAMMA * DSG_CAND;
+    uint16_t       * state_si    = state    + (size_t)si * (DSG_GAMMA + 1) * DSG_RANK;
+    uint16_t       * latent_si   = latent   + (size_t)si * DSG_RANK;
+
     int prev = anchor;
-    if (i > 0) prev = cand_idx[(size_t)(i - 1) * DSG_CAND + (int)dsg_unpack_argmax(picks[i - 1])];
+    if (i > 0) prev = cand_idx_si[(size_t)(i - 1) * DSG_CAND + (int)dsg_unpack_argmax(picks_si[i - 1])];
     float z0[8], z1[8];
-    dsg_load8(state + (size_t)i * DSG_RANK + 8 * lane, z0);
+    dsg_load8(state_si + (size_t)i * DSG_RANK + 8 * lane, z0);
     dsg_load8(w1 + (size_t)prev * DSG_RANK + 8 * lane, z1);
     float raw[3];
     #pragma unroll
@@ -1085,43 +1307,48 @@ static __global__ __launch_bounds__(256) void dsg_markov_step_kernel(
         #pragma unroll
         for (int e = 0; e < 8; ++e) acc = fmaf(wa[e], z0[e], fmaf(wb[e], z1[e], acc));
         acc = dsg_warp_sum(acc);
-        raw[g] = dsg_bfr(__fadd_rn(dsg_bfr(acc + part[i * DSG_RNN_OUT + row]), dsg_bf2f(rnn_b[row])));
+        raw[g] = dsg_bfr(__fadd_rn(dsg_bfr(acc + part_si[i * DSG_RNN_OUT + row]), dsg_bf2f(rnn_b[row])));
     }
     if (lane == 0) {
         const float gate = dsg_bfr(__fdiv_rn(1.0f, __fadd_rn(1.0f, __expf(-raw[0]))));
         const float cell = dsg_bfr(tanhf(raw[1]));
-        const float s = dsg_bf2f(state[(size_t)i * DSG_RANK + j]);
+        const float s = dsg_bf2f(state_si[(size_t)i * DSG_RANK + j]);
         const float gs = dsg_bfr(__fmul_rn(gate, s));
         const float om = dsg_bfr(__fsub_rn(1.0f, gate));
         const float oc = dsg_bfr(__fmul_rn(om, cell));
-        state[(size_t)(i + 1) * DSG_RANK + j] = dsg_f2bf(__fadd_rn(gs, oc));
-        latent[j] = dsg_f2bf(tanhf(raw[2]));
+        state_si[(size_t)(i + 1) * DSG_RANK + j] = dsg_f2bf(__fadd_rn(gs, oc));
+        latent_si[j] = dsg_f2bf(tanhf(raw[2]));
     }
 }
 
-void launch_dspark_markov_step(int i, const uint16_t * rnn_w, const uint16_t * rnn_b,
-                               const uint16_t * w1, const float * part,
-                               const uint64_t * picks, const int32_t * cand_idx,
-                               int anchor, uint16_t * state, uint16_t * latent,
-                               hipStream_t stream, const DSparkDraftParams * dp) {
-    dsg_markov_step_kernel<<<(DSG_RANK * 32 + 255) / 256, 256, 0, stream>>>(
-        i, rnn_w, rnn_b, w1, part, picks, cand_idx, anchor, state, latent, dp);
+void launch_dspark_markov_step_nslot(int i, const uint16_t * rnn_w, const uint16_t * rnn_b,
+                                     const uint16_t * w1, const float * part,
+                                     const uint64_t * picks, const int32_t * cand_idx,
+                                     int n_active, DSparkDraftNParams val,
+                                     uint16_t * state, uint16_t * latent,
+                                     hipStream_t stream, const DSparkDraftNParams * dpn) {
+    if (n_active <= 0) return;
+    dsg_markov_step_nslot_kernel<<<dim3((DSG_RANK * 32 + 255) / 256, n_active), 256, 0, stream>>>(
+        i, rnn_w, rnn_b, w1, part, picks, cand_idx, val, state, latent, dpn);
 }
 
-// warp per candidate: bias = fold_b + fold_w . latent; logit = bf16(30 tanh(x/30))
-static __global__ __launch_bounds__(256) void dsg_markov_logits_kernel(
+// warp per candidate: bias = fold_b + fold_w . latent; logit = bf16(30 tanh(x/30)), grid.y = n_active
+static __global__ __launch_bounds__(256) void dsg_markov_logits_nslot_kernel(
         int i, const uint16_t * __restrict__ fold_w, const uint16_t * __restrict__ fold_b,
         const float * __restrict__ cand_val, const int32_t * __restrict__ cand_idx,
         const uint16_t * __restrict__ latent, float * __restrict__ cand_logits,
         uint64_t * __restrict__ picks) {
     const int k = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
     const int lane = threadIdx.x & 31;
+    const int si = blockIdx.y;
     if (k >= DSG_CAND) return;
-    const size_t at = (size_t)i * DSG_CAND + k;
+    const size_t row = (size_t)si * DSG_GAMMA + (size_t)i;
+    const size_t at = row * DSG_CAND + (size_t)k;
     const int c = cand_idx[at];
+    const uint16_t * latent_si = latent + (size_t)si * DSG_RANK;
     float w[8], l[8];
     dsg_load8(fold_w + (size_t)c * DSG_RANK + 8 * lane, w);
-    dsg_load8(latent + 8 * lane, l);
+    dsg_load8(latent_si + 8 * lane, l);
     float acc = 0.0f;
     #pragma unroll
     for (int e = 0; e < 8; ++e) acc = fmaf(w[e], l[e], acc);
@@ -1131,27 +1358,31 @@ static __global__ __launch_bounds__(256) void dsg_markov_logits_kernel(
         const float t = dsg_bfr(__fadd_rn(cand_val[at], bias));
         const float logit = dsg_bfr(__fmul_rn(30.0f, tanhf(__fdiv_rn(t, 30.0f))));
         cand_logits[at] = logit;
-        atomicMax(&picks[i], dsg_pack_argmax(logit, (uint32_t)k));
+        atomicMax(&picks[row], dsg_pack_argmax(logit, (uint32_t)k));
     }
 }
 
-void launch_dspark_markov_logits(int i, const uint16_t * fold_w, const uint16_t * fold_b,
-                                 const float * cand_val, const int32_t * cand_idx,
-                                 const uint16_t * latent, int gamma,
-                                 float * cand_logits, uint64_t * picks, hipStream_t stream) {
+void launch_dspark_markov_logits_nslot(int i, const uint16_t * fold_w, const uint16_t * fold_b,
+                                       const float * cand_val, const int32_t * cand_idx,
+                                       const uint16_t * latent, int n_active, int gamma,
+                                       float * cand_logits, uint64_t * picks, hipStream_t stream) {
     (void)gamma;
-    dsg_markov_logits_kernel<<<(DSG_CAND * 32 + 255) / 256, 256, 0, stream>>>(
+    if (n_active <= 0) return;
+    dsg_markov_logits_nslot_kernel<<<dim3((DSG_CAND * 32 + 255) / 256, n_active), 256, 0, stream>>>(
         i, fold_w, fold_b, cand_val, cand_idx, latent, cand_logits, picks);
 }
 
-// CTA per draft row: conf = 1 / sum(exp(logit - max)), tokens = pick's candidate.
-static __global__ __launch_bounds__(DSG_CAND) void dsg_markov_finish_kernel(
+// CTA per (draft row, active slot): conf = 1 / sum(exp(logit - max)), tokens = pick's candidate.
+static __global__ __launch_bounds__(DSG_CAND) void dsg_markov_finish_nslot_kernel(
         const int32_t * __restrict__ cand_idx, const float * __restrict__ cand_logits,
-        const uint64_t * __restrict__ picks, int32_t * __restrict__ tokens,
-        float * __restrict__ conf) {
+        const uint64_t * __restrict__ picks, DSparkDraftNParams val,
+        int32_t * __restrict__ tokens, float * __restrict__ conf,
+        const DSparkDraftNParams * __restrict__ dpn) {
     __shared__ DsgScratch sc;
-    const int i = blockIdx.x, t = threadIdx.x;
-    const float l = cand_logits[(size_t)i * DSG_CAND + t];
+    const int i = blockIdx.x, si = blockIdx.y, t = threadIdx.x;
+    const int ob = (dpn != nullptr) ? dpn->out_buf[si] : val.out_buf[si];
+    const size_t row = (size_t)si * DSG_GAMMA + (size_t)i;
+    const float l = cand_logits[row * DSG_CAND + t];
     const float m = dsg_warp_max(l);
     const int lane = t & 31, warp = t >> 5;
     __syncthreads();
@@ -1161,15 +1392,19 @@ static __global__ __launch_bounds__(DSG_CAND) void dsg_markov_finish_kernel(
     for (int w = 0; w < (int)(blockDim.x >> 5); ++w) mm = fmaxf(mm, sc.s[w]);
     const float s = dsg_block_sum(__expf(l - mm), sc);
     if (t == 0) {
-        conf[i] = 1.0f / s;
-        tokens[i] = cand_idx[(size_t)i * DSG_CAND + (int)dsg_unpack_argmax(picks[i])];
+        const size_t out_idx = (size_t)ob * DSG_GAMMA + (size_t)i;
+        conf[out_idx] = 1.0f / s;
+        tokens[out_idx] = cand_idx[row * DSG_CAND + (int)dsg_unpack_argmax(picks[row])];
     }
 }
 
-void launch_dspark_markov_finish(const int32_t * cand_idx, const float * cand_logits,
-                                 const uint64_t * picks, int32_t * tokens, float * conf,
-                                 hipStream_t stream) {
-    dsg_markov_finish_kernel<<<DSG_GAMMA, DSG_CAND, 0, stream>>>(cand_idx, cand_logits, picks, tokens, conf);
+void launch_dspark_markov_finish_nslot(const int32_t * cand_idx, const float * cand_logits,
+                                       const uint64_t * picks, int n_active,
+                                       DSparkDraftNParams val, int32_t * tokens, float * conf,
+                                       hipStream_t stream, const DSparkDraftNParams * dpn) {
+    if (n_active <= 0) return;
+    dsg_markov_finish_nslot_kernel<<<dim3(DSG_GAMMA, n_active), DSG_CAND, 0, stream>>>(
+        cand_idx, cand_logits, picks, val, tokens, conf, dpn);
 }
 
 } // namespace inkling

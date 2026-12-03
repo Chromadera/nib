@@ -190,7 +190,9 @@ void launch_fa_swa_decode_v4_mrows(
         int32_t     * fa_done,
         int           q_lds,
         int           cached,
-        int           nrows);
+        int           nrows,
+        const KVCacheSlot * kv_table = nullptr,
+        const int32_t     * slot_id_ptr = nullptr);
 
 // ----------------------------------------------------------------------------
 // 2. Sparse Global decode FA v4 over the selected 64-token pages (8 layers)
@@ -234,7 +236,9 @@ void launch_fa_sparse_global_decode_v4_mrows(
         int32_t     * fa_done,
         int           q_lds,
         int           cached,
-        int           nrows);
+        int           nrows,
+        const KVCacheSlot * kv_table = nullptr,
+        const int32_t     * slot_id_ptr = nullptr);
 
 // ----------------------------------------------------------------------------
 // 3. Fused page score + Top-K v4 (8 Global layers) for both metadata formats

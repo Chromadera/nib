@@ -128,4 +128,34 @@ void launch_batch_ffn_post(const float * buf_slot, int m, const float * conv_w,
                            BatchHistPtrs hists, const float * res, float * out,
                            hipStream_t stream);
 
+// Maximum verify tokens and unique experts supported by batched verify kernels.
+// Capped at 16 so verify_gemv_mrows_kernel<16, 2, 2> stays 0-spill across all 8 GPU targets.
+constexpr int VG_MOE_MAXT = 16;
+constexpr int VG_MOE_MAXU = N_EXPERT; // 128
+
+// Direct-pointer n-slot descriptor (used by non-graph / test callers).
+struct VerifyNSlotArgs {
+    float * hist[MAX_CONCURRENT_SLOTS];
+    int     row_end[MAX_CONCURRENT_SLOTS];
+    int     n_slots;
+};
+
+// Slot-ID-independent multi-slot wo projection (1x weight stream for all rows).
+// hist_table[c] is slot_sconv_hist(c, layer_slot); hist_chan_off is the float offset
+// to the attn_post_conv history (2 * N_KV * N_CONV_HIST).
+void launch_verify_wo_nslot_rt(const SoaQ8Matrix & W, const float * x, int xstride,
+                               const float * conv_w,
+                               float * const * hist_table, size_t hist_chan_off,
+                               const VerifyNSlotRuntime * d_rt, int n_slots,
+                               const float * res, float * y,
+                               float * raw_out, int raw_stride, hipStream_t stream);
+
+// Slot-ID-independent multi-slot FFN 8-slot tree sum + causal 4-tap shortconv + residual.
+void launch_verify_ffn_post_nslot_rt(const float * buf_slot,
+                                     const float * conv_w,
+                                     float * const * hist_table, size_t hist_chan_off,
+                                     const VerifyNSlotRuntime * d_rt, int n_slots,
+                                     const float * res, float * out,
+                                     float * raw_out, int raw_stride, hipStream_t stream);
+
 } // namespace inkling

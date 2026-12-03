@@ -1396,7 +1396,12 @@ static __global__ void sparse_global_score_v2_mrows_kernel(
         const StepMeta * __restrict__ d_meta,         // [nrows]
         float * __restrict__ page_scores,             // [nrows][N_HEAD_KV][SPARSE_MAX_PAGES]
         int page_budget,
-        int nrows) {
+        int nrows,
+        const SparseGlobalPageMeta * __restrict__ meta_table,
+        const int32_t * __restrict__ slot_id_ptr) {
+    if (meta_table != nullptr && slot_id_ptr != nullptr) {
+        meta = meta_table[*slot_id_ptr];
+    }
     const int h    = (int)blockIdx.y;
     const int tid  = (int)threadIdx.x;
     const int lane = tid & 31;
@@ -1992,7 +1997,9 @@ void launch_sparse_global_select_v2_mrows(
         const StepMeta * d_meta,
         int             sparse_pages,
         hipStream_t     stream,
-        int             nrows) {
+        int             nrows,
+        const SparseGlobalPageMeta * meta_table,
+        const int32_t              * slot_id_ptr) {
     const bool q4 = (meta.fmt == SPARSE_META_Q4);
     if (q == nullptr || d_meta == nullptr || scratch.page_scores == nullptr ||
         scratch.selected_pages == nullptr || scratch.n_selected == nullptr ||
@@ -2014,24 +2021,24 @@ void launch_sparse_global_select_v2_mrows(
     if (q4) {
         if (nrows <= 2) {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<2, SPARSE_META_Q4>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         } else if (nrows <= 4) {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<4, SPARSE_META_Q4>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         } else {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<8, SPARSE_META_Q4>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         }
     } else {
         if (nrows <= 2) {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<2, SPARSE_META_Q8>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         } else if (nrows <= 4) {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<4, SPARSE_META_Q8>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         } else {
             hipLaunchKernelGGL(HIP_KERNEL_NAME(sparse_global_score_v2_mrows_kernel<8, SPARSE_META_Q8>),
-                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows);
+                score_grid, block, 0, stream, q, meta, d_meta, scratch.page_scores, budget, nrows, meta_table, slot_id_ptr);
         }
     }
 

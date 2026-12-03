@@ -24,7 +24,7 @@ static constexpr int      PRISM_FWHT_BLK      = 128;
 static constexpr int      PRISM_SCALE_BLK     = 128; // 32 groups of 4 -> 1 exact Wave32 iteration!
 static constexpr int      PRISM_VQ4_10B_CW    = 512;
 static constexpr int      PRISM_VQ4_12B_CW    = 2048;
-static constexpr int      PRISM_VERIFY_MAX_M  = 8;   // Matches Nib VG_MOE_MAX_M (DSpark/DFlash2/slots)
+static constexpr int      PRISM_VERIFY_MAX_M  = 16;  // Matches Nib VG_MOE_MAXT (multi-slot verify)
 
 struct PrismVQ4Matrix {
     int  n_exp        = 0;   // 128

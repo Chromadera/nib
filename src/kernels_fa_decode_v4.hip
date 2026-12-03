@@ -759,12 +759,17 @@ static __global__ void inkling_fa_decode_swa_v4_kernel(
         float2         * __restrict__ tmp_meta,
         int                           n_splits,
         const StepMeta * __restrict__ d_meta,
-        int32_t        * __restrict__ fa_done) {
+        int32_t        * __restrict__ fa_done,
+        const KVCacheSlot * __restrict__ kv_table,
+        const int32_t     * __restrict__ slot_id_ptr) {
     constexpr int TOK = 0;
     // Step 8C: one launch for all m verify rows (blockIdx.z = row).  Every
     // per-token input/output and the split-K scratch are shifted by the row; the
     // body (and therefore the arithmetic) is the exact decode kernel.
     if constexpr (MROW) {
+        if (kv_table != nullptr && slot_id_ptr != nullptr) {
+            kv_slot = kv_table[*slot_id_ptr];
+        }
         const int r = (int)blockIdx.x;
         if (r > 0) {
             const size_t vof = (size_t)r * N_Q;
@@ -890,9 +895,15 @@ static __global__ void inkling_fa_decode_sparse_global_v4_kernel(
         float2         * __restrict__ tmp_meta,
         int                           n_splits,
         const StepMeta * __restrict__ d_meta,
-        int32_t        * __restrict__ fa_done) {
+        int32_t        * __restrict__ fa_done,
+        const KVCacheSlot * __restrict__ kv_table,
+        const int32_t     * __restrict__ slot_id_ptr) {
     constexpr int TOK = 0;
     constexpr int GPG = SPARSE_PAGE_SIZE / 8;
+
+    if (kv_table != nullptr && slot_id_ptr != nullptr) {
+        kv_slot = kv_table[*slot_id_ptr];
+    }
 
     if constexpr (MROW) {
         const int r = (int)blockIdx.x;
@@ -1467,13 +1478,15 @@ static inline void v4_launch_swa(int kv_fmt, int q_lds, int cached, const dim3 &
         const float * q, KVCacheSlot kv_slot, const float * sinks_in, int sinks_stride,
         const float * rel_table, const float * qgate_in, int qgate_stride,
         float * out, float * tmp_o, float2 * tmp_meta, int n_splits,
-        const StepMeta * d_meta, int32_t * fa_done) {
+        const StepMeta * d_meta, int32_t * fa_done,
+        const KVCacheSlot * kv_table = nullptr, const int32_t * slot_id_ptr = nullptr) {
     const dim3 block(32, NWARPS, 1);
     (void)q_lds; (void)cached;
 #define V4_SWA_CASE(FMT)                                                                  \
     hipLaunchKernelGGL(HIP_KERNEL_NAME(inkling_fa_decode_swa_v4_kernel<GQA, FMT, NWARPS, QLDS, CACHED, MROW>), \
         grid, block, 0, stream, q, kv_slot, sinks_in, sinks_stride, rel_table,            \
-        qgate_in, qgate_stride, out, tmp_o, tmp_meta, n_splits, d_meta, fa_done)
+        qgate_in, qgate_stride, out, tmp_o, tmp_meta, n_splits, d_meta, fa_done,          \
+        kv_table, slot_id_ptr)
     switch (kv_fmt) {
         case KV_Q4_1: V4_SWA_CASE(KV_Q4_1); break;
         case KV_Q4_0: V4_SWA_CASE(KV_Q4_0); break;
@@ -1488,13 +1501,14 @@ static inline void v4_launch_global(int kv_fmt, const dim3 & grid, hipStream_t s
         const float * rel_table, const float * qgate_in, int qgate_stride,
         float * out, const int32_t * selected_pages, const int32_t * n_selected,
         float * tmp_o, float2 * tmp_meta, int n_splits,
-        const StepMeta * d_meta, int32_t * fa_done) {
+        const StepMeta * d_meta, int32_t * fa_done,
+        const KVCacheSlot * kv_table = nullptr, const int32_t * slot_id_ptr = nullptr) {
     const dim3 block(32, NWARPS, 1);
 #define V4_GLB_CASE(FMT)                                                                  \
     hipLaunchKernelGGL(HIP_KERNEL_NAME(inkling_fa_decode_sparse_global_v4_kernel<GQA, FMT, NWARPS, QLDS, CACHED, MROW>), \
         grid, block, 0, stream, q, kv_slot, sinks_in, sinks_stride, rel_table,            \
         qgate_in, qgate_stride, out, selected_pages, n_selected, tmp_o, tmp_meta,         \
-        n_splits, d_meta, fa_done)
+        n_splits, d_meta, fa_done, kv_table, slot_id_ptr)
     switch (kv_fmt) {
         case KV_Q4_1: V4_GLB_CASE(KV_Q4_1); break;
         case KV_Q4_0: V4_GLB_CASE(KV_Q4_0); break;
@@ -1617,11 +1631,13 @@ void launch_fa_swa_decode_v4_mrows(
         int32_t     * fa_done,
         int           q_lds,
         int           cached,
-        int           nrows) {
+        int           nrows,
+        const KVCacheSlot * kv_table,
+        const int32_t     * slot_id_ptr) {
     if (d_meta == nullptr || q == nullptr || rel_table == nullptr || nrows <= 0) {
         return;
     }
-    if (nrows == 1) {
+    if (nrows == 1 && kv_table == nullptr) {
         launch_fa_swa_decode_v4(q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in,
                                 qgate_stride, out, tmp_o, tmp_meta, n_splits, d_meta,
                                 stream, fa_done, q_lds, cached);
@@ -1636,21 +1652,21 @@ void launch_fa_swa_decode_v4_mrows(
         if (cached != 0) {
             v4_launch_swa<GQA_RATIO, FA_V4_NWARPS, true, true, true>(kv_slot.kv_type, 1, 1, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, tmp_o, tmp_meta, splits, d_meta, fa_done, kv_table, slot_id_ptr);
         } else {
             v4_launch_swa<GQA_RATIO, FA_V4_NWARPS, true, false, true>(kv_slot.kv_type, 1, 0, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, tmp_o, tmp_meta, splits, d_meta, fa_done, kv_table, slot_id_ptr);
         }
     } else {
         if (cached != 0) {
             v4_launch_swa<GQA_RATIO, FA_V4_NWARPS, false, true, true>(kv_slot.kv_type, 0, 1, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, tmp_o, tmp_meta, splits, d_meta, fa_done, kv_table, slot_id_ptr);
         } else {
             v4_launch_swa<GQA_RATIO, FA_V4_NWARPS, false, false, true>(kv_slot.kv_type, 0, 0, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, tmp_o, tmp_meta, splits, d_meta, fa_done, kv_table, slot_id_ptr);
         }
     }
 }
@@ -1725,12 +1741,14 @@ void launch_fa_sparse_global_decode_v4_mrows(
         int32_t     * fa_done,
         int           q_lds,
         int           cached,
-        int           nrows) {
+        int           nrows,
+        const KVCacheSlot * kv_table,
+        const int32_t     * slot_id_ptr) {
     if (d_meta == nullptr || q == nullptr || rel_table == nullptr ||
         selected_pages == nullptr || n_selected_pages == nullptr || nrows <= 0) {
         return;
     }
-    if (nrows == 1) {
+    if (nrows == 1 && kv_table == nullptr) {
         launch_fa_sparse_global_decode_v4(q, kv_slot, sinks_in, sinks_stride, rel_table,
             qgate_in, qgate_stride, out, selected_pages, n_selected_pages, tmp_o, tmp_meta,
             n_splits, d_meta, stream, fa_done, q_lds, cached);
@@ -1746,21 +1764,25 @@ void launch_fa_sparse_global_decode_v4_mrows(
         if (cached != 0) {
             v4_launch_global<GQA_RATIO, FA_V4_NWARPS, true, true, true>(kv_slot.kv_type, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done,
+                kv_table, slot_id_ptr);
         } else {
             v4_launch_global<GQA_RATIO, FA_V4_NWARPS, true, false, true>(kv_slot.kv_type, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done,
+                kv_table, slot_id_ptr);
         }
     } else {
         if (cached != 0) {
             v4_launch_global<GQA_RATIO, FA_V4_NWARPS, false, true, true>(kv_slot.kv_type, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done,
+                kv_table, slot_id_ptr);
         } else {
             v4_launch_global<GQA_RATIO, FA_V4_NWARPS, false, false, true>(kv_slot.kv_type, grid, stream,
                 q, kv_slot, sinks_in, sinks_stride, rel_table, qgate_in, qgate_stride,
-                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done);
+                out, selected_pages, n_selected_pages, tmp_o, tmp_meta, splits, d_meta, fa_done,
+                kv_table, slot_id_ptr);
         }
     }
 }

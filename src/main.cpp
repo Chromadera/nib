@@ -190,6 +190,7 @@ struct VramProfileIn {
     bool        explicit_ctx  = false;
     bool        explicit_kv   = false;
     int         cpu_embd_flag = -1;  // -1 unset, 0 --no-cpu-embd, 1 --cpu-embd
+    int         draft_ctx     = DSparkDrafter::DEFAULT_DRAFT_CTX;
 };
 
 static const char * kv_name_of(KVType t) {
@@ -233,10 +234,9 @@ static void apply_vram_profile(EngineConfig & cfg, const VramProfileIn & in) {
                     "for full resident weights.\n",
                     (double)model_b / kGiB, (double)dev_total / kGiB);
     }
-    const size_t mtp_b      = mtp_on
-        ? (DFlash2Drafter::is_dflash2_checkpoint(in.mtp_path)
-               ? DFlash2Drafter::estimate_vram_bytes()
-               : file_size_or_zero(in.mtp_path) + (size_t)96 * 1024 * 1024)
+    const int    n_slots_est = std::max(1, std::min(cfg.n_slots, (int)MAX_CONCURRENT_SLOTS));
+    const size_t mtp_b       = mtp_on
+        ? SpecDrafter::estimate_vram_bytes(in.mtp_path, n_slots_est, in.draft_ctx)
         : 0;
     const size_t vis_w_b    = in.vision_on ? file_size_or_zero(in.mmproj_path) : 0;
     const size_t vis_ws_b   = in.vision_on ? VisionEncoder().estimate_max_encode_bytes() : 0;
@@ -258,7 +258,7 @@ static void apply_vram_profile(EngineConfig & cfg, const VramProfileIn & in) {
                     (double)tok_embd_b / kMiB);
     }
 
-    const int     n_slots = std::max(1, std::min(cfg.n_slots, (int)MAX_CONCURRENT_SLOTS));
+    const int     n_slots = n_slots_est;
     const int32_t step    = 1024 * n_slots;          // slot_ctx stays a multiple of 1024 (16 KV pages)
     const int32_t floor_c = std::max(step, 8192);
 
@@ -315,7 +315,7 @@ static void apply_vram_profile(EngineConfig & cfg, const VramProfileIn & in) {
 } // namespace
 
 // ============================================================================
-// Step 8A: DSpark MTP speculative generation loop
+// Step 8A: DSpark / DFlash 2 MTP speculative generation loop
 // ============================================================================
 namespace {
 
@@ -323,6 +323,7 @@ struct MtpSession {
     InklingEngine * eng = nullptr;
     SpecDrafter   * drafter = nullptr;
     float           threshold = 0.8f;
+    bool            threshold_explicit = false;
     bool            active = false;
 
     // telemetry
@@ -344,13 +345,15 @@ struct MtpSession {
 
 bool mtp_session_init(MtpSession & s, const std::string & mtp_path, InklingEngine & eng,
                       float threshold, bool verbose,
-                      int draft_ctx = DSparkDrafter::DEFAULT_DRAFT_CTX) {
+                      int draft_ctx = DSparkDrafter::DEFAULT_DRAFT_CTX,
+                      bool threshold_explicit = false) {
     static SpecDrafter holder;  // one drafter per process (see mtp_session_init callers)
     s.eng = &eng;
     s.threshold = threshold;
+    s.threshold_explicit = threshold_explicit;
     s.drafter = &holder;
     int vocab = VOCAB_UNPADDED;
-    if (!s.drafter->init(mtp_path, eng.weights(), eng.max_ctx(), vocab, eng.stream(), draft_ctx)) {
+    if (!s.drafter->init(mtp_path, eng.weights(), eng.max_ctx(), vocab, eng.stream(), draft_ctx, eng.num_slots())) {
         return false;
     }
     if (!eng.enable_mtp_io()) return false;
@@ -362,8 +365,9 @@ bool mtp_session_init(MtpSession & s, const std::string & mtp_path, InklingEngin
     if (verbose) {
         const double mtp_gib = (double)s.drafter->vram_bytes() / (1024.0 * 1024.0 * 1024.0);
         const double tot_gib = (double)(eng.total_vram_bytes() + s.drafter->vram_bytes()) / (1024.0 * 1024.0 * 1024.0);
-        std::printf("[mtp] %s drafter online (threshold=%.2f, ctx=%d, head=%d rows, mtp=%.2f GiB, vram=%.2f GiB total)\n",
-                    s.drafter->kind_name(), threshold, s.drafter->ctx(), s.drafter->short_rows(), mtp_gib, tot_gib);
+        std::printf("[mtp] %s drafter online (slots=%d, threshold=%.2f, ctx=%d, head=%d rows, mtp=%.2f GiB, vram=%.2f GiB total)\n",
+                    s.drafter->kind_name(), s.drafter->num_slots(), threshold, s.drafter->ctx(),
+                    s.drafter->short_rows(), mtp_gib, tot_gib);
         std::fflush(stdout);
     }
     return true;
@@ -406,8 +410,10 @@ bool mtp_generate(MtpSession & s, int32_t anchor, int n_gen, std::vector<int32_t
         (void)hipMemcpy(drafts, d.tokens, sizeof(int32_t) * 7, hipMemcpyDeviceToHost);
 
         // ---- confidence-gated exact verify width (m in 2..8) --------------
+        const float eff_thresh = (s.drafter->is_dflash2() && !s.threshold_explicit)
+            ? 0.75f : s.threshold;
         int lead = 0;
-        while (lead < 7 && conf_f[lead] > s.threshold) ++lead;
+        while (lead < 7 && conf_f[lead] > eff_thresh) ++lead;
         const int m = std::max(2, std::min(8, lead + 1));
         round_tokens[0] = cur_anchor;
         for (int r = 1; r < m; ++r) round_tokens[(size_t)r] = drafts[r - 1];
@@ -794,11 +800,14 @@ int run_selftest_fp8_prefill(InklingEngine & eng, int32_t min_m) {
     return pass ? 0 : 1;
 }
 
-SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float threshold, bool bench) {
+SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float threshold, bool bench,
+                                bool threshold_explicit = false) {
     SelftestResult res;
     const std::vector<int32_t> prompt = { 1, 100, 200, 300, 400 };
     const int32_t probe = 77;
-    const int32_t tok[8] = { 11, 22, 33, 44, 55, 66, 77, 88 };
+    const int32_t tok[MAX_VERIFY_TOKENS] = {
+        11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122, 133, 144, 155, 166, 177
+    };
 
     // ---- (0) drafter GEMV differential ------------------------------------
     (void)dr.debug_gemv_check();
@@ -839,7 +848,6 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
 
     // ---- (A) verify(m) == m sequential decode steps ------------------------
     if (std::getenv("INKLING_ST_A1") != nullptr) {
-        // debug: does the batched verify path reproduce a single decode step?
         std::vector<float> ref_logits;
         if (!st_prefill_fixture(eng, nullptr, prompt, nullptr)) { st_fail(res, "prefill"); return res; }
         const int P1 = eng.current_pos();
@@ -855,7 +863,7 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
     }
     {
         std::printf("[selftest] A: verify(m) vs sequential decode (argmax + bit-exact logits)\n");
-        for (int m : {2, 4, 8}) {
+        for (int m : {2, 4, 8, 16}) {
             std::vector<std::vector<float>> ref_logits((size_t)m);
             std::vector<int32_t> ref_arg((size_t)m, -1);
             if (!st_prefill_fixture(eng, nullptr, prompt, nullptr)) { st_fail(res, "prefill"); return res; }
@@ -890,7 +898,7 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
     // ---- (B) verify_rollback(commit) == decode after `commit` tokens -------
     {
         std::printf("[selftest] B: verify_rollback(commit) vs decode (bit-exact next-step logits)\n");
-        for (int m : {2, 4, 8}) {
+        for (int m : {2, 4, 8, 16}) {
             bool all_ok = true;
             for (int commit = 1; commit <= m; ++commit) {
                 std::vector<float> ref_logits;
@@ -910,44 +918,6 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
                     continue;
                 }
                 std::vector<float> test_logits;
-                if (std::getenv("INKLING_ST_DEBUG") != nullptr) {
-                    // compare the probe's short-conv history with the reference's
-                    std::vector<float> h_test;
-                    int wslot = -1, wch = -1;
-                    double worst = 0.0;
-                    for (int sl = 0; sl < N_LAYER_SLOTS; ++sl) {
-                        eng.debug_dump_hist(sl, h_test);
-                        const std::vector<float> & h_ref = ref_hists[(size_t)sl];
-                        for (size_t i = 0; i < h_ref.size(); ++i) {
-                            const double d = std::fabs((double)h_ref[i] - (double)h_test[i]);
-                            if (d > worst) { worst = d; wslot = sl; wch = (int)i; }
-                        }
-                    }
-                    {
-                        std::vector<float> ht;
-                        std::string bad_slots;
-                        for (int sl = 0; sl < N_LAYER_SLOTS; ++sl) {
-                            eng.debug_dump_hist(sl, ht);
-                            double w2 = 0.0;
-                            for (size_t i = 0; i < ht.size(); ++i) {
-                                w2 = std::max(w2, (double)std::fabs((double)ref_hists[(size_t)sl][i] - (double)ht[i]));
-                            }
-                            if (w2 > 0.0) bad_slots += " " + std::to_string(sl) + "(" + std::to_string((int)w2) + ")";
-                        }
-                        std::printf("           differing slots:%s\n", bad_slots.c_str());
-                    }
-                    const int c = wch / N_CONV_HIST;
-                    std::printf("    [dbg] m=%d commit=%d PRE-PROBE hist max|d|=%.6g slot %d ch %d (tap ffn=%d)\n",
-                                m, commit, worst, wslot, c,
-                                c >= 2 * N_KV + N_EMBD);
-                    if (wslot >= 0) {
-                        eng.debug_dump_hist(wslot, h_test);
-                        std::printf("           ref=[%.6f %.6f %.6f] test=[%.6f %.6f %.6f]\n",
-                                    ref_hists[(size_t)wslot][c * 3 + 0], ref_hists[(size_t)wslot][c * 3 + 1],
-                                    ref_hists[(size_t)wslot][c * 3 + 2], h_test[c * 3 + 0],
-                                    h_test[c * 3 + 1], h_test[c * 3 + 2]);
-                    }
-                }
                 (void)eng.decode_step(probe, &test_logits);
                 double md = 0.0;
                 if (!st_logits_equal(ref_logits, test_logits, &md)) {
@@ -972,11 +942,11 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
             cur = eng.decode_step(cur, nullptr);
             if (cur < 0) break;
         }
-        // MTP run (the tap hook fills the drafter context during the prefill)
         MtpSession mtp;
         mtp.eng = &eng;
         mtp.drafter = &dr;
         mtp.threshold = threshold;
+        mtp.threshold_explicit = threshold_explicit;
         mtp.active = true;
         if (!st_prefill_fixture(eng, &dr, prompt, &logits)) { st_fail(res, "prefill"); return res; }
         cur = st_argmax(logits.data(), VOCAB_UNPADDED);
@@ -1001,13 +971,547 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
         mtp_print_stats(mtp, (int)got.size(), gen_ms);
     }
 
+    // ---- (E) 2-slot fused verify_step_2slot + verify_rollback_2slot -------
+    if (eng.num_slots() >= 2) {
+        std::printf("[selftest] E: verify_step_2slot(4+4) & verify_rollback_2slot vs independent decode\n");
+        const std::vector<int32_t> prompt0 = { 1, 100, 200, 300, 400 };
+        const std::vector<int32_t> prompt1 = { 1, 150, 250, 350, 450, 550, 650 };
+        const int32_t tok0[4] = { 11, 22, 33, 44 };
+        const int32_t tok1[4] = { 55, 66, 77, 88 };
+        const int32_t prb0 = 91, prb1 = 92;
+
+        eng.reset_state();
+        if (!eng.prefill_slot_chunk(0, prompt0.data(), (int)prompt0.size(), false, nullptr) ||
+            !eng.prefill_slot_chunk(1, prompt1.data(), (int)prompt1.size(), false, nullptr)) {
+            st_fail(res, "prefill_slot_chunk");
+            return res;
+        }
+        const int P0 = eng.slot_pos(0);
+        const int P1 = eng.slot_pos(1);
+        std::vector<std::vector<float>> ref0(4), ref1(4);
+        int32_t arg0[4], arg1[4];
+        for (int r = 0; r < 4; ++r) arg0[r] = eng.decode_slot_single(0, tok0[r], &ref0[(size_t)r]);
+        for (int r = 0; r < 4; ++r) arg1[r] = eng.decode_slot_single(1, tok1[r], &ref1[(size_t)r]);
+
+        eng.reset_state();
+        (void)eng.prefill_slot_chunk(0, prompt0.data(), (int)prompt0.size(), false, nullptr);
+        (void)eng.prefill_slot_chunk(1, prompt1.data(), (int)prompt1.size(), false, nullptr);
+        if (!eng.verify_step_2slot(0, tok0, 4, P0, 1, tok1, 4, P1)) {
+            st_fail(res, "verify_step_2slot");
+            return res;
+        }
+        const int32_t * tgt = eng.host_target_ids();
+        std::vector<float> vlog;
+        eng.verify_logits_to_host(8, vlog);
+        bool ok_v = true;
+        for (int r = 0; r < 4; ++r) {
+            std::vector<float> row0(vlog.begin() + (size_t)r * VOCAB_UNPADDED,
+                                    vlog.begin() + (size_t)(r + 1) * VOCAB_UNPADDED);
+            std::vector<float> row1(vlog.begin() + (size_t)(4 + r) * VOCAB_UNPADDED,
+                                    vlog.begin() + (size_t)(5 + r) * VOCAB_UNPADDED);
+            double md0 = 0.0, md1 = 0.0;
+            if (tgt[r] != arg0[r] || !st_logits_equal(row0, ref0[(size_t)r], &md0)) {
+                std::printf("  [FAIL] s0 row %d: argmax %d vs %d, max |d| = %.6g\n", r, tgt[r], arg0[r], md0);
+                ok_v = false;
+            }
+            if (tgt[4 + r] != arg1[r] || !st_logits_equal(row1, ref1[(size_t)r], &md1)) {
+                std::printf("  [FAIL] s1 row %d: argmax %d vs %d, max |d| = %.6g\n", r, tgt[4 + r], arg1[r], md1);
+                ok_v = false;
+            }
+        }
+        if (ok_v) std::printf("  [ok]   verify_step_2slot(4+4): all 8 rows bit-identical to independent decode\n");
+        else ++res.failures;
+
+        bool ok_rb = true;
+        for (int c0 = 1; c0 <= 4; ++c0) {
+            for (int c1 = 1; c1 <= 4; ++c1) {
+                std::vector<float> rlog0, rlog1, tlog0, tlog1;
+                eng.reset_state();
+                (void)eng.prefill_slot_chunk(0, prompt0.data(), (int)prompt0.size(), false, nullptr);
+                (void)eng.prefill_slot_chunk(1, prompt1.data(), (int)prompt1.size(), false, nullptr);
+                for (int r = 0; r < c0; ++r) (void)eng.decode_slot_single(0, tok0[r], nullptr);
+                for (int r = 0; r < c1; ++r) (void)eng.decode_slot_single(1, tok1[r], nullptr);
+                (void)eng.decode_slot_single(0, prb0, &rlog0);
+                (void)eng.decode_slot_single(1, prb1, &rlog1);
+
+                eng.reset_state();
+                (void)eng.prefill_slot_chunk(0, prompt0.data(), (int)prompt0.size(), false, nullptr);
+                (void)eng.prefill_slot_chunk(1, prompt1.data(), (int)prompt1.size(), false, nullptr);
+                (void)eng.verify_step_2slot(0, tok0, 4, P0, 1, tok1, 4, P1);
+                eng.verify_rollback_2slot(0, P0, c0, 4, 1, P1, c1, 4);
+                (void)eng.decode_slot_single(0, prb0, &tlog0);
+                (void)eng.decode_slot_single(1, prb1, &tlog1);
+
+                double md0 = 0.0, md1 = 0.0;
+                if (!st_logits_equal(rlog0, tlog0, &md0) || !st_logits_equal(rlog1, tlog1, &md1)) {
+                    std::printf("  [FAIL] rollback_2slot(c0=%d, c1=%d): max |d| s0=%.6g s1=%.6g\n",
+                                c0, c1, md0, md1);
+                    ok_rb = false;
+                }
+            }
+        }
+        if (ok_rb) std::printf("  [ok]   verify_rollback_2slot: exact for all 16 (commit0, commit1) pairs\n");
+        else ++res.failures;
+
+        // ---- (F) Multi-slot drafter parity (BOTH DFlash 2 and DSpark!) -----
+        if (dr.supports_multi_slot() && dr.num_slots() >= 2) {
+            std::printf("[selftest] F: %s draft_slot (non-zero slot) & draft_nslot vs independent draft_slot\n",
+                        dr.kind_name());
+            const int n_test = std::min(dr.num_slots(), eng.num_slots());
+            const std::vector<int32_t> fp[MAX_CONCURRENT_SLOTS] = {
+                prompt0,
+                prompt1,
+                { 1, 120, 220, 320 },
+                { 1, 180, 280, 380, 480, 580 },
+                { 1, 130, 230, 330, 430 },
+                { 1, 160, 260, 360, 460, 560 },
+                { 1, 140, 240, 340 },
+                { 1, 170, 270, 370, 470, 570, 670 }
+            };
+            eng.reset_state();
+            dr.reset();
+            eng.set_slot_tap_hook([&](int s, const uint16_t * taps, int row_off,
+                                      const int32_t * toks, int n, int start) {
+                dr.commit_slot(s, taps, n, start, row_off);
+                if (toks != nullptr) dr.note_tokens(toks, n);
+            });
+            for (int s = 0; s < n_test; ++s) {
+                (void)eng.prefill_slot_chunk(s, fp[s].data(), (int)fp[s].size(), false, nullptr);
+            }
+            eng.clear_slot_tap_hook();
+
+            // Verify non-zero slot (slot 1) draft_slot matches slot 0 when given identical prompt
+            {
+                DSparkDraft s1a = dr.draft_slot(1, 200, eng.slot_pos(1), 1);
+                int32_t t1a[7] = {}, t0b[7] = {};
+                float   c1a[7] = {}, c0b[7] = {};
+                (void)hipMemcpy(t1a, s1a.tokens, sizeof(t1a), hipMemcpyDeviceToHost);
+                (void)hipMemcpy(c1a, s1a.conf,   sizeof(c1a), hipMemcpyDeviceToHost);
+                // Re-prefill prompt1 on slot 0 into a clean slot 0 (preserving shortlist)
+                eng.reset_slot(0, 1);
+                dr.reset_slot(0);
+                eng.set_slot_tap_hook([&](int s, const uint16_t * taps, int row_off,
+                                          const int32_t * toks, int n, int start) {
+                    dr.commit_slot(s, taps, n, start, row_off);
+                    if (toks != nullptr) dr.note_tokens(toks, n);
+                });
+                (void)eng.prefill_slot_chunk(0, prompt1.data(), (int)prompt1.size(), false, nullptr);
+                eng.clear_slot_tap_hook();
+                DSparkDraft s0b = dr.draft_slot(0, 200, eng.slot_pos(0), 0);
+                (void)hipMemcpy(t0b, s0b.tokens, sizeof(t0b), hipMemcpyDeviceToHost);
+                (void)hipMemcpy(c0b, s0b.conf,   sizeof(c0b), hipMemcpyDeviceToHost);
+                bool ok_nz = true;
+                double md_nz = 0.0;
+                for (int i = 0; i < 7; ++i) {
+                    if (t1a[i] != t0b[i]) ok_nz = false;
+                    md_nz = std::max(md_nz, (double)std::fabs((double)c1a[i] - (double)c0b[i]));
+                }
+                if (ok_nz && md_nz <= 1e-6) {
+                    std::printf("  [ok]   draft_slot(1) == draft_slot(0) on identical prompt: max |d(conf)| = %.6g\n", md_nz);
+                } else {
+                    std::printf("  [FAIL] draft_slot(1) vs draft_slot(0) mismatch (ok_tok=%d, max |d(conf)|=%.6g)\n",
+                                (int)ok_nz, md_nz);
+                    ++res.failures;
+                }
+                // Verify zero cross-slot contamination inside draft_nslot(2) on identical prompts (bit-exact!)
+                {
+                    const int eq_slots[2] = { 0, 1 };
+                    const int32_t eq_anc[2] = { 200, 200 };
+                    const int eq_pos[2] = { eng.slot_pos(0), eng.slot_pos(1) };
+                    DSparkDraft eq_outs[2] = {};
+                    if (!dr.draft_nslot(2, eq_slots, eq_anc, eq_pos, eq_outs)) {
+                        st_fail(res, "draft_nslot(2 identical)");
+                        return res;
+                    }
+                    int32_t et0[7] = {}, et1[7] = {};
+                    float   ec0[7] = {}, ec1[7] = {};
+                    (void)hipMemcpy(et0, eq_outs[0].tokens, sizeof(et0), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(ec0, eq_outs[0].conf,   sizeof(ec0), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(et1, eq_outs[1].tokens, sizeof(et1), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(ec1, eq_outs[1].conf,   sizeof(ec1), hipMemcpyDeviceToHost);
+                    bool ok_iso = true;
+                    double md_iso = 0.0;
+                    for (int i = 0; i < 7; ++i) {
+                        if (et0[i] != et1[i]) ok_iso = false;
+                        md_iso = std::max(md_iso, (double)std::fabs((double)ec0[i] - (double)ec1[i]));
+                    }
+                    if (ok_iso && md_iso == 0.0) {
+                        std::printf("  [ok]   %s draft_nslot(2) slot isolation (identical prompts): bit-exact (max |d(conf)| = 0)\n",
+                                    dr.kind_name());
+                    } else {
+                        std::printf("  [FAIL] %s draft_nslot(2) slot isolation mismatch (ok_tok=%d, max |d(conf)|=%.6g)\n",
+                                    dr.kind_name(), (int)ok_iso, md_iso);
+                        ++res.failures;
+                    }
+                }
+                // Restore slot 0 to prompt0
+                eng.reset_slot(0, 1);
+                dr.reset_slot(0);
+                eng.set_slot_tap_hook([&](int s, const uint16_t * taps, int row_off,
+                                          const int32_t * toks, int n, int start) {
+                    dr.commit_slot(s, taps, n, start, row_off);
+                    if (toks != nullptr) dr.note_tokens(toks, n);
+                });
+                (void)eng.prefill_slot_chunk(0, prompt0.data(), (int)prompt0.size(), false, nullptr);
+                eng.clear_slot_tap_hook();
+            }
+
+            // Reference independent draft_slot for all n_test slots
+            int     slots_n[MAX_CONCURRENT_SLOTS] = {};
+            int32_t anc_n[MAX_CONCURRENT_SLOTS]   = {};
+            int     pos_n[MAX_CONCURRENT_SLOTS]   = {};
+            int32_t ref_t[MAX_CONCURRENT_SLOTS][7] = {}, got_t[MAX_CONCURRENT_SLOTS][7] = {};
+            float   ref_c[MAX_CONCURRENT_SLOTS][7] = {}, got_c[MAX_CONCURRENT_SLOTS][7] = {};
+            for (int s = 0; s < n_test; ++s) {
+                slots_n[s] = s;
+                anc_n[s]   = (s + 1) * 100;
+                pos_n[s]   = eng.slot_pos(s);
+                DSparkDraft ds = dr.draft_slot(s, anc_n[s], pos_n[s], s);
+                (void)hipMemcpy(ref_t[s], ds.tokens, sizeof(ref_t[s]), hipMemcpyDeviceToHost);
+                (void)hipMemcpy(ref_c[s], ds.conf,   sizeof(ref_c[s]), hipMemcpyDeviceToHost);
+            }
+
+            // Check draft_nslot(k) for k = 2, 4, n_test:
+            //   (1) Bit-exact permutation invariance: draft_nslot({0..k-1}) == draft_nslot({k-1..0})
+            //       (proves 0 cross-slot contamination and exact slot indexing at every batch size).
+            //   (2) High agreement vs solo GEMV draft_slot (expected tiny FP16 WMMA vs GEMV rounding
+            //       can occasionally flip a near-tie autoregressive draft token on synthetic prompts).
+            std::vector<int> test_ks = { 2 };
+            if (n_test >= 4) test_ks.push_back(4);
+            if (n_test > 4)  test_ks.push_back(n_test);
+            int32_t wmma4_t[MAX_CONCURRENT_SLOTS][7] = {};
+            float   wmma4_c[MAX_CONCURRENT_SLOTS][7] = {};
+            bool    has_wmma4 = false;
+            for (int k : test_ks) {
+                if (k > n_test) continue;
+                DSparkDraft outs_k[MAX_CONCURRENT_SLOTS] = {};
+                if (!dr.draft_nslot(k, slots_n, anc_n, pos_n, outs_k)) {
+                    st_fail(res, "draft_nslot");
+                    return res;
+                }
+                for (int s = 0; s < k; ++s) {
+                    (void)hipMemcpy(got_t[s], outs_k[s].tokens, sizeof(got_t[s]), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(got_c[s], outs_k[s].conf,   sizeof(got_c[s]), hipMemcpyDeviceToHost);
+                    if (k == 4) {
+                        std::memcpy(wmma4_t[s], got_t[s], sizeof(got_t[s]));
+                        std::memcpy(wmma4_c[s], got_c[s], sizeof(got_c[s]));
+                    }
+                }
+                if (k == 4) has_wmma4 = true;
+                // Reversed slot order check (same WMMA path -> must be bit-identical!)
+                int rev_slots[MAX_CONCURRENT_SLOTS] = {};
+                int32_t rev_anc[MAX_CONCURRENT_SLOTS] = {};
+                int rev_pos[MAX_CONCURRENT_SLOTS] = {};
+                DSparkDraft outs_rev[MAX_CONCURRENT_SLOTS] = {};
+                for (int i = 0; i < k; ++i) {
+                    const int s = k - 1 - i;
+                    rev_slots[i] = slots_n[s];
+                    rev_anc[i]   = anc_n[s];
+                    rev_pos[i]   = pos_n[s];
+                }
+                if (!dr.draft_nslot(k, rev_slots, rev_anc, rev_pos, outs_rev)) {
+                    st_fail(res, "draft_nslot(reversed)");
+                    return res;
+                }
+                bool ok_perm = true;
+                double md_perm = 0.0;
+                for (int i = 0; i < k; ++i) {
+                    const int s = k - 1 - i;
+                    int32_t rt[7] = {};
+                    float   rc[7] = {};
+                    (void)hipMemcpy(rt, outs_rev[i].tokens, sizeof(rt), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(rc, outs_rev[i].conf,   sizeof(rc), hipMemcpyDeviceToHost);
+                    for (int r = 0; r < 7; ++r) {
+                        if (rt[r] != got_t[s][r]) ok_perm = false;
+                        md_perm = std::max(md_perm, (double)std::fabs((double)rc[r] - (double)got_c[s][r]));
+                    }
+                }
+                int tok_match = 0;
+                double mcdk_match = 0.0;
+                for (int s = 0; s < k; ++s) {
+                    bool prefix_same = true;
+                    for (int i = 0; i < 7; ++i) {
+                        if (ref_t[s][i] == got_t[s][i]) {
+                            ++tok_match;
+                            if (prefix_same) {
+                                mcdk_match = std::max(mcdk_match, (double)std::fabs((double)ref_c[s][i] - (double)got_c[s][i]));
+                            }
+                        } else {
+                            prefix_same = false;
+                        }
+                    }
+                }
+                const bool ok_wmma = (tok_match * 10 >= k * 7 * 9) && (mcdk_match <= 0.05);
+                if (ok_perm && md_perm == 0.0 && ok_wmma) {
+                    std::printf("  [ok]   %s draft_nslot(%d): permutation bit-exact (0 diff), WMMA vs GEMV %d/%d tok match, max |d(conf)|=%.6g\n",
+                                dr.kind_name(), k, tok_match, k * 7, mcdk_match);
+                } else {
+                    std::printf("  [FAIL] %s draft_nslot(%d) mismatch (perm=%d md_perm=%.6g, wmma_match=%d/%d, max |d(conf)|=%.6g)\n",
+                                dr.kind_name(), k, (int)ok_perm, md_perm, tok_match, k * 7, mcdk_match);
+                    ++res.failures;
+                }
+            }
+            // Non-contiguous slot subset test (e.g. slots {1, 3} when n_test >= 4):
+            //   (1) Bit-exact agreement against draft_nslot(4) on slots 1 & 3 (0 diff, 14/14 tokens),
+            //       proving true multi-slot subsetting/permutation invariance.
+            //   (2) WMMA-vs-GEMV sanity check with the same near-tie tolerance as draft_nslot(4).
+            if (n_test >= 4 && has_wmma4) {
+                const int sub_slots[2] = { 1, 3 };
+                const int32_t sub_anc[2] = { anc_n[1], anc_n[3] };
+                const int sub_pos[2] = { pos_n[1], pos_n[3] };
+                DSparkDraft sub_outs[2] = {};
+                if (!dr.draft_nslot(2, sub_slots, sub_anc, sub_pos, sub_outs)) {
+                    st_fail(res, "draft_nslot(subset {1,3})");
+                    return res;
+                }
+                bool ok_exact = true;
+                double md_exact = 0.0;
+                int tok_match_sub = 0;
+                double md_gemv_sub = 0.0;
+                for (int i = 0; i < 2; ++i) {
+                    const int s = sub_slots[i];
+                    int32_t gt[7] = {};
+                    float   gc[7] = {};
+                    (void)hipMemcpy(gt, sub_outs[i].tokens, sizeof(gt), hipMemcpyDeviceToHost);
+                    (void)hipMemcpy(gc, sub_outs[i].conf,   sizeof(gc), hipMemcpyDeviceToHost);
+                    bool prefix_same = true;
+                    for (int r = 0; r < 7; ++r) {
+                        if (gt[r] != wmma4_t[s][r]) ok_exact = false;
+                        md_exact = std::max(md_exact, (double)std::fabs((double)gc[r] - (double)wmma4_c[s][r]));
+                        if (gt[r] == ref_t[s][r]) {
+                            ++tok_match_sub;
+                            if (prefix_same) {
+                                md_gemv_sub = std::max(md_gemv_sub, (double)std::fabs((double)gc[r] - (double)ref_c[s][r]));
+                            }
+                        } else {
+                            prefix_same = false;
+                        }
+                    }
+                }
+                const bool ok_wmma_sub = (tok_match_sub * 10 >= 14 * 9) && (md_gemv_sub <= 0.05);
+                if (ok_exact && md_exact == 0.0 && ok_wmma_sub) {
+                    std::printf("  [ok]   %s draft_nslot({1,3} non-contiguous): bit-exact vs draft_nslot(4) (14/14, 0 diff), WMMA vs GEMV %d/14 tok match, max |d(conf)|=%.6g\n",
+                                dr.kind_name(), tok_match_sub, md_gemv_sub);
+                } else {
+                    std::printf("  [FAIL] %s draft_nslot({1,3}) mismatch (exact=%d md_exact=%.6g, wmma_match=%d/14, max |d(conf)|=%.6g)\n",
+                                dr.kind_name(), (int)ok_exact, md_exact, tok_match_sub, md_gemv_sub);
+                    ++res.failures;
+                }
+            }
+        }
+
+        // ---- (G) N-slot verify_step_nslot + hetero m=1..4 + rollback (<= MAX_VERIFY_TOKENS=16) ----
+        if (eng.num_slots() >= 4) {
+            const int ns_g = eng.num_slots();
+            const int m_uni = std::max(2, std::min(4, MAX_VERIFY_TOKENS / ns_g)); // 4 for s4, 2 for s8
+            std::printf("[selftest] G: verify_step_nslot(%d slots, %dx%d=%d + hetero m=1..4) & verify_rollback_nslot\n",
+                        ns_g, ns_g, m_uni, ns_g * m_uni);
+            const std::vector<int32_t> pn[MAX_CONCURRENT_SLOTS] = {
+                { 1, 100, 200, 300, 400 },
+                { 1, 150, 250, 350, 450, 550, 650 },
+                { 1, 120, 220, 320 },
+                { 1, 180, 280, 380, 480, 580 },
+                { 1, 130, 230, 330, 430 },
+                { 1, 160, 260, 360, 460, 560 },
+                { 1, 140, 240, 340 },
+                { 1, 170, 270, 370, 470, 570, 670 }
+            };
+            const int32_t tkn[MAX_CONCURRENT_SLOTS][4] = {
+                { 11, 22, 33, 44 },   { 55, 66, 77, 88 },
+                { 99, 111, 122, 133 }, { 144, 155, 166, 177 },
+                { 188, 199, 211, 222 }, { 233, 244, 255, 266 },
+                { 277, 288, 299, 311 }, { 322, 333, 344, 355 }
+            };
+            const int32_t prbn[MAX_CONCURRENT_SLOTS] = { 91, 92, 93, 94, 95, 96, 97, 98 };
+            int slotsn[MAX_CONCURRENT_SLOTS] = {};
+            int msn[MAX_CONCURRENT_SLOTS]    = {};
+            const int32_t * ptrsn[MAX_CONCURRENT_SLOTS] = {};
+            for (int s = 0; s < ns_g; ++s) {
+                slotsn[s] = s;
+                msn[s]    = m_uni;
+                ptrsn[s]  = tkn[s];
+            }
+
+            eng.reset_state();
+            for (int s = 0; s < ns_g; ++s) {
+                if (!eng.prefill_slot_chunk(s, pn[s].data(), (int)pn[s].size(), false, nullptr)) {
+                    st_fail(res, "prefill_slot_chunk(n)");
+                    return res;
+                }
+            }
+            int posn[MAX_CONCURRENT_SLOTS] = {};
+            for (int s = 0; s < ns_g; ++s) posn[s] = eng.slot_pos(s);
+            std::vector<std::vector<float>> refn[MAX_CONCURRENT_SLOTS];
+            int32_t argn[MAX_CONCURRENT_SLOTS][4] = {};
+            for (int s = 0; s < ns_g; ++s) {
+                refn[s].resize(4);
+                for (int r = 0; r < 4; ++r) {
+                    argn[s][r] = eng.decode_slot_single(s, tkn[s][r], &refn[s][(size_t)r]);
+                }
+            }
+
+            eng.reset_state();
+            for (int s = 0; s < ns_g; ++s) {
+                (void)eng.prefill_slot_chunk(s, pn[s].data(), (int)pn[s].size(), false, nullptr);
+            }
+            if (!eng.verify_step_nslot(ns_g, slotsn, ptrsn, msn, posn)) {
+                st_fail(res, "verify_step_nslot(n)");
+                return res;
+            }
+            const int32_t * tgtn = eng.host_target_ids();
+            std::vector<float> vlogn;
+            eng.verify_logits_to_host(ns_g * m_uni, vlogn);
+            bool ok_vn = true;
+            for (int s = 0; s < ns_g; ++s) {
+                for (int r = 0; r < m_uni; ++r) {
+                    const int idx = s * m_uni + r;
+                    std::vector<float> row(vlogn.begin() + (size_t)idx * VOCAB_UNPADDED,
+                                           vlogn.begin() + (size_t)(idx + 1) * VOCAB_UNPADDED);
+                    double md = 0.0;
+                    if (tgtn[idx] != argn[s][r] || !st_logits_equal(row, refn[s][(size_t)r], &md)) {
+                        std::printf("  [FAIL] s%d row %d: argmax %d vs %d, max |d| = %.6g\n",
+                                    s, r, tgtn[idx], argn[s][r], md);
+                        ok_vn = false;
+                    }
+                }
+            }
+            if (ok_vn) std::printf("  [ok]   verify_step_nslot(%dx%d=%d): all %d rows bit-identical to independent decode\n",
+                                   ns_g, m_uni, ns_g * m_uni, ns_g * m_uni);
+            else ++res.failures;
+
+            // Always test 4x4=16 explicitly even when ns_g > 4 (tests non-0 subset {1,3,5,7} too!)
+            if (ns_g > 4) {
+                const int sub4[4] = { 1, 3, 5, 7 };
+                const int ms4[4]  = { 4, 4, 4, 4 };
+                const int32_t * ptr4[4] = { tkn[1], tkn[3], tkn[5], tkn[7] };
+                const int pos4[4] = { posn[1], posn[3], posn[5], posn[7] };
+                eng.reset_state();
+                for (int i = 0; i < 4; ++i) {
+                    (void)eng.prefill_slot_chunk(sub4[i], pn[sub4[i]].data(), (int)pn[sub4[i]].size(), false, nullptr);
+                }
+                if (!eng.verify_step_nslot(4, sub4, ptr4, ms4, pos4)) {
+                    st_fail(res, "verify_step_nslot(4x4=16 subset)");
+                    return res;
+                }
+                const int32_t * tgt4 = eng.host_target_ids();
+                eng.verify_logits_to_host(16, vlogn);
+                bool ok4 = true;
+                for (int i = 0; i < 4; ++i) {
+                    const int s = sub4[i];
+                    for (int r = 0; r < 4; ++r) {
+                        const int idx = i * 4 + r;
+                        std::vector<float> row(vlogn.begin() + (size_t)idx * VOCAB_UNPADDED,
+                                               vlogn.begin() + (size_t)(idx + 1) * VOCAB_UNPADDED);
+                        double md = 0.0;
+                        if (tgt4[idx] != argn[s][r] || !st_logits_equal(row, refn[s][(size_t)r], &md)) {
+                            std::printf("  [FAIL] 4x4 subset s%d row %d: argmax %d vs %d, max |d| = %.6g\n",
+                                        s, r, tgt4[idx], argn[s][r], md);
+                            ok4 = false;
+                        }
+                    }
+                }
+                if (ok4) std::printf("  [ok]   verify_step_nslot(4x4=16 on slots {1,3,5,7}): all 16 rows bit-identical\n");
+                else ++res.failures;
+            }
+
+            // Heterogeneous ms including m = 1, bounded so total <= MAX_VERIFY_TOKENS (16)
+            int ms_het[MAX_CONCURRENT_SLOTS] = {};
+            int cm_het[MAX_CONCURRENT_SLOTS] = {};
+            int tot_het = 0;
+            for (int s = 0; s < ns_g; ++s) {
+                ms_het[s] = (ns_g <= 4) ? ((s % 4) + 1) : ((s % 3 == 0) ? 1 : ((s % 3 == 1) ? 2 : 3));
+                cm_het[s] = (ms_het[s] == 1) ? 1 : (ms_het[s] - 1);
+                tot_het  += ms_het[s];
+            }
+            while (tot_het > MAX_VERIFY_TOKENS) {
+                for (int s = ns_g - 1; s >= 0 && tot_het > MAX_VERIFY_TOKENS; --s) {
+                    if (ms_het[s] > 1) {
+                        --ms_het[s];
+                        cm_het[s] = std::min(cm_het[s], ms_het[s]);
+                        --tot_het;
+                    }
+                }
+            }
+            eng.reset_state();
+            for (int s = 0; s < ns_g; ++s) {
+                (void)eng.prefill_slot_chunk(s, pn[s].data(), (int)pn[s].size(), false, nullptr);
+            }
+            if (!eng.verify_step_nslot(ns_g, slotsn, ptrsn, ms_het, posn)) {
+                st_fail(res, "verify_step_nslot(hetero m=1..4)");
+                return res;
+            }
+            eng.verify_logits_to_host(tot_het, vlogn);
+            bool ok_het = true;
+            int roff = 0;
+            for (int s = 0; s < ns_g; ++s) {
+                for (int r = 0; r < ms_het[s]; ++r) {
+                    const int idx = roff + r;
+                    std::vector<float> row(vlogn.begin() + (size_t)idx * VOCAB_UNPADDED,
+                                           vlogn.begin() + (size_t)(idx + 1) * VOCAB_UNPADDED);
+                    double md = 0.0;
+                    if (!st_logits_equal(row, refn[s][(size_t)r], &md)) {
+                        std::printf("  [FAIL] hetero s%d(m=%d) row %d: max |d| = %.6g\n",
+                                    s, ms_het[s], r, md);
+                        ok_het = false;
+                    }
+                }
+                roff += ms_het[s];
+            }
+            if (ok_het) std::printf("  [ok]   verify_step_nslot(hetero m=1..4, tot=%d): all rows bit-identical\n", tot_het);
+            else ++res.failures;
+
+            int cm_cases[3][MAX_CONCURRENT_SLOTS] = {};
+            for (int s = 0; s < ns_g; ++s) {
+                cm_cases[0][s] = (s % m_uni) + 1;
+                cm_cases[1][s] = m_uni - (s % m_uni);
+                cm_cases[2][s] = cm_het[s];
+            }
+            bool ok_rbn = true;
+            for (int ci = 0; ci < 3; ++ci) {
+                const int * cur_ms = (ci == 2) ? ms_het : msn;
+                std::vector<float> rlog[MAX_CONCURRENT_SLOTS], tlog[MAX_CONCURRENT_SLOTS];
+                eng.reset_state();
+                for (int s = 0; s < ns_g; ++s) {
+                    (void)eng.prefill_slot_chunk(s, pn[s].data(), (int)pn[s].size(), false, nullptr);
+                    for (int r = 0; r < cm_cases[ci][s]; ++r) {
+                        (void)eng.decode_slot_single(s, tkn[s][r], nullptr);
+                    }
+                    (void)eng.decode_slot_single(s, prbn[s], &rlog[s]);
+                }
+
+                eng.reset_state();
+                for (int s = 0; s < ns_g; ++s) {
+                    (void)eng.prefill_slot_chunk(s, pn[s].data(), (int)pn[s].size(), false, nullptr);
+                }
+                (void)eng.verify_step_nslot(ns_g, slotsn, ptrsn, cur_ms, posn);
+                eng.verify_rollback_nslot(ns_g, slotsn, posn, cm_cases[ci], cur_ms);
+                for (int s = 0; s < ns_g; ++s) {
+                    (void)eng.decode_slot_single(s, prbn[s], &tlog[s]);
+                    double md = 0.0;
+                    if (!st_logits_equal(rlog[s], tlog[s], &md)) {
+                        std::printf("  [FAIL] rollback_nslot case %d s%d: max |d| = %.6g\n", ci, s, md);
+                        ok_rbn = false;
+                    }
+                }
+            }
+            if (ok_rbn) std::printf("  [ok]   verify_rollback_nslot(%d): exact across heterogeneous commit & m=1..4 vectors\n", ns_g);
+            else ++res.failures;
+            std::printf("  [info] graph captures: commit=%d draft=%d verify_nslot=%d (cache=%zu)\n",
+                        dr.commit_graph_captures(), dr.draft_graph_captures(),
+                        eng.verify_nslot_graph_captures(), eng.verify_nslot_graph_cache_size());
+        }
+        eng.reset_state();
+    }
+
     // ---- (D) timing breakdown for Step 8B ---------------------------------
     if (bench) {
-        std::printf("[selftest] D: verify(m) / draft timing breakdown\n");
+        std::printf("[selftest] D: verify(m) / draft timing breakdown (%s)\n", dr.kind_name());
         std::vector<float> logits;
         if (!st_prefill_fixture(eng, nullptr, prompt, &logits)) { st_fail(res, "prefill"); return res; }
-        const int32_t tokv[8] = { 11, 22, 33, 44, 55, 66, 77, 88 };
-        for (int m : {1, 2, 4, 8}) {
+        const int32_t tokv[MAX_VERIFY_TOKENS] = {
+            11, 22, 33, 44, 55, 66, 77, 88, 99, 111, 122, 133, 144, 155, 166, 177
+        };
+        for (int m : {1, 2, 4, 8, 16}) {
             const int reps = (m == 1) ? 16 : (m == 2 ? 8 : 4);
             (void)eng.verify_step(tokv, m, eng.current_pos()); // warm
             hipEvent_t e0, e1;
@@ -1037,9 +1541,79 @@ SelftestResult run_selftest_mtp(InklingEngine & eng, SpecDrafter & dr, float thr
             (void)hipStreamSynchronize(eng.stream());
             float ms = 0.0f;
             (void)hipEventElapsedTime(&ms, e0, e1);
-            std::printf("  draft: %.3f ms/call (ctx=%d)\n", ms / reps, dr.ctx());
+            std::printf("  draft_1slot: %.3f ms/call (ctx=%d)\n", ms / reps, dr.ctx());
             (void)hipEventDestroy(e0);
             (void)hipEventDestroy(e1);
+        }
+        if (dr.supports_multi_slot() && dr.num_slots() >= 2) {
+            for (int ns : {2, 3, 4, 6, 8}) {
+                if (ns > dr.num_slots()) continue;
+                const int reps = 8;
+                const int slots[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+                int32_t anc[8] = {1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000};
+                int pos[8] = {};
+                for (int s = 0; s < 8; ++s) pos[s] = eng.current_pos();
+                DSparkDraft outs[8] = {};
+                (void)dr.draft_nslot(ns, slots, anc, pos, outs);
+                hipEvent_t e0, e1;
+                (void)hipEventCreate(&e0);
+                (void)hipEventCreate(&e1);
+                (void)hipEventRecord(e0, eng.stream());
+                for (int i = 0; i < reps; ++i) {
+                    for (int s = 0; s < ns; ++s) anc[s] = (s + 1) * 1000 + i;
+                    (void)dr.draft_nslot(ns, slots, anc, pos, outs);
+                }
+                (void)hipEventRecord(e1, eng.stream());
+                (void)hipStreamSynchronize(eng.stream());
+                float ms = 0.0f;
+                (void)hipEventElapsedTime(&ms, e0, e1);
+                std::printf("  draft_%dslot: %.3f ms/call (%.3f ms per slot)\n", ns, ms / reps, ms / reps / (float)ns);
+                (void)hipEventDestroy(e0);
+                (void)hipEventDestroy(e1);
+            }
+        }
+        if (eng.num_slots() >= 2) {
+            const int pairs[][2] = { {2, 4}, {4, 4}, {6, 2}, {8, 2} };
+            for (const auto & pr : pairs) {
+                const int ns = pr[0];
+                const int m_each = pr[1];
+                if (ns > eng.num_slots()) continue;
+                const int reps = 6;
+                eng.reset_state();
+                const int slots[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+                int ms_arr[8] = {};
+                for (int s = 0; s < ns; ++s) ms_arr[s] = m_each;
+                const int32_t tks[8][4] = {
+                    {11, 22, 33, 44}, {55, 66, 77, 88}, {99, 111, 122, 133}, {144, 155, 166, 177},
+                    {188, 199, 211, 222}, {233, 244, 255, 266}, {277, 288, 299, 311}, {322, 333, 344, 355}
+                };
+                const int32_t * ptrs[8] = {tks[0], tks[1], tks[2], tks[3], tks[4], tks[5], tks[6], tks[7]};
+                for (int s = 0; s < ns; ++s) {
+                    (void)eng.prefill_slot_chunk(s, prompt.data(), (int)prompt.size(), false, nullptr);
+                }
+                int pos[8] = {};
+                for (int s = 0; s < ns; ++s) pos[s] = eng.slot_pos(s);
+                (void)eng.verify_step_nslot(ns, slots, ptrs, ms_arr, pos);
+                for (int s = 0; s < ns; ++s) pos[s] = eng.slot_pos(s);
+                hipEvent_t e0, e1;
+                (void)hipEventCreate(&e0);
+                (void)hipEventCreate(&e1);
+                (void)hipEventRecord(e0, eng.stream());
+                for (int i = 0; i < reps; ++i) {
+                    (void)eng.verify_step_nslot(ns, slots, ptrs, ms_arr, pos);
+                    for (int s = 0; s < ns; ++s) pos[s] = eng.slot_pos(s);
+                }
+                (void)hipEventRecord(e1, eng.stream());
+                (void)hipStreamSynchronize(eng.stream());
+                float ms = 0.0f;
+                (void)hipEventElapsedTime(&ms, e0, e1);
+                const int tot = ns * m_each;
+                std::printf("  verify_%dslot(%dx%d=%d): %.3f ms/call (%.3f ms per row, %.3f ms per slot)\n",
+                            ns, ns, m_each, tot, ms / reps, ms / reps / (float)tot, ms / reps / (float)ns);
+                (void)hipEventDestroy(e0);
+                (void)hipEventDestroy(e1);
+            }
+            eng.reset_state();
         }
     }
     return res;
@@ -1102,6 +1676,7 @@ int main(int argc, char ** argv) {
     float serve_default_min_p = 0.0f;
     int serve_default_top_k = 0;
     float spec_threshold = 0.8f;
+    bool explicit_spec_threshold = false;
     int draft_ctx = DSparkDrafter::DEFAULT_DRAFT_CTX;
     bool bench_mtp = false;
     bool explicit_no_verify_batch = false;
@@ -1266,7 +1841,7 @@ int main(int argc, char ** argv) {
             }
         }
         else if (a == "--mtp" && i + 1 < argc) mtp_path = argv[++i];
-        else if (a == "--spec-threshold" && i + 1 < argc) spec_threshold = (float)std::atof(argv[++i]);
+        else if (a == "--spec-threshold" && i + 1 < argc) { spec_threshold = (float)std::atof(argv[++i]); explicit_spec_threshold = true; }
         else if (a == "--draft-ctx" && i + 1 < argc) draft_ctx = std::atoi(argv[++i]);
         else if (a == "--bench-mtp") bench_mtp = true;
         else if (a == "--fa-q-lds" && i + 1 < argc) cfg.fa_q_lds = std::atoi(argv[++i]);
@@ -1371,6 +1946,7 @@ int main(int argc, char ** argv) {
         vin.explicit_ctx  = explicit_ctx;
         vin.explicit_kv   = explicit_kv;
         vin.cpu_embd_flag = cpu_embd_flag;
+        vin.draft_ctx     = draft_ctx;
         apply_vram_profile(cfg, vin);
     }
 
@@ -1409,12 +1985,12 @@ int main(int argc, char ** argv) {
         if (!mtp_path.empty()) {
             SpecDrafter dr;
             if (!eng.enable_mtp_io()) { std::fprintf(stderr, "enable_mtp_io failed\n"); return 1; }
-            if (!dr.init(mtp_path, eng.weights(), eng.max_ctx(), VOCAB_UNPADDED, eng.stream(), draft_ctx)) return 1;
+            if (!dr.init(mtp_path, eng.weights(), eng.max_ctx(), VOCAB_UNPADDED, eng.stream(), draft_ctx, eng.num_slots())) return 1;
             eng.set_tap_hook([&dr](const uint16_t * taps, const int32_t * toks, int n, int start) {
                 dr.commit(taps, n, start);
                 if (toks != nullptr) dr.note_tokens(toks, n);
             });
-            SelftestResult r = run_selftest_mtp(eng, dr, spec_threshold, bench_mtp);
+            SelftestResult r = run_selftest_mtp(eng, dr, spec_threshold, bench_mtp, explicit_spec_threshold);
             failures += r.failures;
         }
         return failures > 0 ? (failures == 1 && cos_sim <= 0.999 ? 2 : 3) : 0;
@@ -1430,7 +2006,7 @@ int main(int argc, char ** argv) {
         if (!eng.init(model_path, cfg, false)) return 1;
         MtpSession mtp;
         if (!mtp_path.empty()) {
-            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx)) return 1;
+            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx, explicit_spec_threshold)) return 1;
         }
         std::printf("[fuses] wo_v3=%d moe_gu_v3=%d moe_dn_v3=%d moe_fused_v3=%d | 7H: moe_ship=%d q8_fused=%d b_v3=%d c_v3=%d\n",
                     cfg.wo_v3, cfg.moe_gu_v3, cfg.moe_dn_v3, cfg.moe_fused_v3,
@@ -1554,7 +2130,7 @@ int main(int argc, char ** argv) {
 
         MtpSession mtp;
         if (!mtp_path.empty()) {
-            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx)) return 1;
+            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx, explicit_spec_threshold)) return 1;
         }
 
         std::vector<float> logits;
@@ -1717,7 +2293,7 @@ int main(int argc, char ** argv) {
 
         MtpSession mtp;
         if (!mtp_path.empty()) {
-            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx)) return 1;
+            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx, explicit_spec_threshold)) return 1;
         }
 
         VisionEncoder vision;
@@ -1866,7 +2442,7 @@ int main(int argc, char ** argv) {
         MtpSession mtp;
         SpecDrafter * drafter_ptr = nullptr;
         if (!mtp_path.empty()) {
-            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx)) return 1;
+            if (!mtp_session_init(mtp, mtp_path, eng, spec_threshold, true, draft_ctx, explicit_spec_threshold)) return 1;
             drafter_ptr = mtp.drafter;
         }
 
@@ -1894,6 +2470,7 @@ int main(int argc, char ** argv) {
         scfg.port = serve_port;
         scfg.model_name = serve_model_name;
         scfg.spec_threshold = spec_threshold;
+        scfg.spec_threshold_explicit = explicit_spec_threshold;
         scfg.mtp_enabled = (drafter_ptr != nullptr);
         scfg.vision_enabled = (vision_ptr != nullptr);
         scfg.kv_type_name = (cfg.kv_type == KV_Q4_1) ? "q4_1" : (cfg.kv_type == KV_Q4_0) ? "q4_0" : "q8_0";

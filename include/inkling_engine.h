@@ -461,6 +461,27 @@ void launch_batch_sconv_kv_store_q8(
     const StepMeta * d_meta,
     hipStream_t     stream);
 
+// Runtime slot-indirection descriptor uploaded via a 72-byte H2D copy right
+// before launching a slot-ID-independent multi-slot verify HIP graph.
+struct VerifyNSlotRuntime {
+    int32_t n_slots;
+    int32_t slot_id[MAX_CONCURRENT_SLOTS];
+    int32_t row_end[MAX_CONCURRENT_SLOTS];
+};
+
+// Multi-slot speculative-verify dual K+V shortconv + clip/RMSNorm + FWHT-128 + quantized KV store.
+// Reads per-slot KV views and sconv history pointers through static device tables indexed by
+// d_rt->slot_id[sl] so captured HIP graphs are 100% slot-ID-independent.
+void launch_verify_nslot_sconv_kv_store_q8_rt(
+    const float * k_raw, int k_stride, const float * k_conv_w, const float * k_dyn, int k_dyn_stride,
+    const float * v_raw, int v_stride, const float * v_conv_w, const float * v_dyn, int v_dyn_stride,
+    const KVCacheSlot *        kv_table,
+    float * const *            hist_table,
+    const VerifyNSlotRuntime * d_rt,
+    int                        n_slots,
+    const StepMeta *           d_meta,
+    hipStream_t                stream);
+
 // Fused Q clip + optional tau + FWHT-128, AND R clip + optional tau + rel_table = attn_rel_bias @ R!
 //   q_in:  [n_tokens, N_Q] (strided by q_stride) -> q_out: [n_tokens, N_HEAD, HEAD_DIM] contiguous F32
 //   r_in:  [n_tokens, N_HEAD * N_REL] (strided by r_stride) -> rel_table: [n_tokens, N_HEAD, N_REL_EXTENT] F32
@@ -549,6 +570,12 @@ void launch_argmax_f32(
 // scratch: >= 512 floats zero-initialized once (self-resetting atomic completion counter!)
 void launch_logit_softcap_argmax(
     float * logits, int vocab_size, float cap, int32_t * d_out_id,
+    float * scratch, hipStream_t stream);
+
+// Batched m-row fused logit softcap + cooperative argmax -> d_out_ids[0..m-1].
+// scratch: >= m * 512 floats zero-initialized once (self-resetting atomic completion counter per row).
+void launch_logit_softcap_argmax_mrows(
+    float * logits, int m, int vocab_size, float cap, int32_t * d_out_ids,
     float * scratch, hipStream_t stream);
 
 // Same, but additionally advances the device-side StepMeta for the NEXT decode step
@@ -659,6 +686,22 @@ void launch_soa_q8_gemm_wmma(
     float             * Y,       // [M, W.rows] row-major
     int                 M,
     hipStream_t         stream);
+
+// Batched (M >= 1) BF16-input SoA Q8_0 -> FP16 WMMA GEMM:
+//   Y[r * ystride + c] = dot(X_bf16[r * xstride ..], W[row_offset + c, ..])
+// Optional d_rows_limit (device int32) bounds active output rows dynamically inside
+// captured HIP graphs (blocks starting at or past *d_rows_limit exit immediately).
+void launch_soa_q8_bf16_gemm_wmma(
+    const SoaQ8Matrix & W,
+    int                 row_offset,
+    int                 rows,
+    const uint16_t    * X_bf16,
+    int                 xstride,
+    float             * Y,
+    int                 ystride,
+    int                 M,
+    hipStream_t         stream,
+    const int32_t     * d_rows_limit = nullptr);
 
 // Batched 3-input QKV SoA Q8_0 -> FP16 WMMA GEMM in ONE launch (proj_q4, proj_k, proj_v).
 // All 3 matrices must share the same K (N_EMBD = 2304).

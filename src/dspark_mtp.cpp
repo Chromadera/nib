@@ -172,22 +172,38 @@ inline float h_bf2f(uint16_t h) {
 } // namespace
 
 DSparkDrafter::~DSparkDrafter() {
-    for (hipGraphExec_t ex : draft_execs_) {
-        if (ex) (void)hipGraphExecDestroy(ex);
+    for (int k = 0; k <= MAX_SLOTS; ++k) {
+        for (hipGraphExec_t ex : draft_nslot_execs_[k]) {
+            if (ex) (void)hipGraphExecDestroy(ex);
+        }
+        draft_nslot_execs_[k].clear();
     }
-    draft_execs_.clear();
     if (commit_graph_exec_) {
         (void)hipGraphExecDestroy(commit_graph_exec_);
         commit_graph_exec_ = nullptr;
     }
-    if (h_dp_) {
-        (void)hipHostFree(h_dp_);
-        h_dp_ = nullptr;
+    if (commit_batch_graph_exec_) {
+        (void)hipGraphExecDestroy(commit_batch_graph_exec_);
+        commit_batch_graph_exec_ = nullptr;
     }
     for (void * p : allocs_) {
         if (p) (void)hipFree(p);
     }
     allocs_.clear();
+}
+
+size_t DSparkDrafter::estimate_vram_bytes(int n_slots, int draft_ctx_cap) {
+    const int ns = std::max(1, std::min(MAX_SLOTS, n_slots));
+    const int ctx = std::max(BLOCK, std::min(DRAFT_CTX, draft_ctx_cap > 0 ? draft_ctx_cap : DEFAULT_DRAFT_CTX));
+    // Base weights (3 layers SoA Q8 + BF16 staging + fold_w/fold_b + shortlist head + 1-slot ctx@8192)
+    const size_t base_1slot = 1150ull * 1024ull * 1024ull;
+    const size_t per_slot_local = 2ull * (2ull * (size_t)(WINDOW + BLOCK) * N_KV * 2ull + (size_t)WINDOW * 4ull);
+    const size_t per_slot_global = (size_t)ctx * (2ull * N_KV + 2ull * N_HEAD_KV * 4ull * 2ull);
+    const size_t per_slot_scratch = 8ull * 1024ull * 1024ull;
+    const size_t extra_ctx_slot0 = (ctx > DEFAULT_DRAFT_CTX)
+        ? (size_t)(ctx - DEFAULT_DRAFT_CTX) * (2ull * N_KV + 2ull * N_HEAD_KV * 4ull * 2ull)
+        : 0ull;
+    return base_1slot + extra_ctx_slot0 + (size_t)(ns - 1) * (per_slot_local + per_slot_global + per_slot_scratch);
 }
 
 static void * dsg_alloc(std::vector<void *> & allocs, size_t bytes, size_t & total, hipStream_t stream) {
@@ -208,10 +224,12 @@ static void * dsg_alloc(std::vector<void *> & allocs, size_t bytes, size_t & tot
 }
 
 bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, int max_ctx,
-                         int vocab, hipStream_t stream, int draft_ctx_cap) {
+                         int vocab, hipStream_t stream, int draft_ctx_cap, int n_slots) {
     w_ = &w;
     stream_ = stream;
     vocab_ = vocab;
+    n_slots_ = std::max(1, std::min(MAX_SLOTS, n_slots));
+    for (int s = 0; s < MAX_SLOTS; ++s) slot_length_[s] = 0;
     if (draft_ctx_cap <= 0 || draft_ctx_cap > DRAFT_CTX) draft_ctx_cap = DRAFT_CTX;
     ctx_ = std::max(BLOCK, std::min(max_ctx, draft_ctx_cap));
 
@@ -308,18 +326,6 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
             launch_dspark_repack_q8(stage, (int)rows, (int)K, out.qs, out.d, stream_);
         };
 
-        auto gemv_ref = [](const char * l, const char * x) {
-            static thread_local std::string s;
-            s = std::string("layers.") + l + ".self_attn." + x;
-            return s;
-        };
-        auto owned_name = [](const std::string & s) {
-            static std::vector<std::string> keep;
-            keep.push_back(s);
-            return keep.back().c_str();
-        };
-        // (string lifetimes: `repack` reads the names immediately, so a
-        // thread_local scratch name is enough for the per-layer loop below)
         std::string names[3][8];
         for (int l = 0; l < 3; ++l) {
             const std::string p = "layers." + std::to_string(l) + ".";
@@ -349,8 +355,6 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
             names[l][2] = a + "v_proj_ctx.weight";
             repack({{names[l][1].c_str(), N_KV}, {names[l][2].c_str(), N_KV}}, H, L.wkv_ctx);
         }
-        (void)gemv_ref;
-        (void)owned_name;
 
         final_norm_ = upload_bf16("norm.weight", {H});
         mask_embed_ = upload_bf16("mask_embed", {H});
@@ -366,29 +370,32 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
         fold_w_ = static_cast<uint16_t *>(dsg_alloc(allocs_, (size_t)vocab_ * RANK * 2, vram_bytes_, stream_));
         fold_b_ = static_cast<uint16_t *>(dsg_alloc(allocs_, (size_t)vocab_ * 2, vram_bytes_, stream_));
         launch_dspark_fold_head(w.lm_head, hw, hb, vocab_, fold_w_, fold_b_, stream_);
-        if (std::getenv("INKLING_MTP_NO_FOLD") != nullptr) {  // A/B: is the fold or the hidden wrong?
+        if (std::getenv("INKLING_MTP_NO_FOLD") != nullptr) {
             (void)hipMemsetAsync(fold_b_, 0, (size_t)vocab_ * 2, stream_);
             (void)hipMemsetAsync(fold_w_, 0, (size_t)vocab_ * RANK * 2, stream_);
         }
 
-        // ---- draft context caches ------------------------------------------
+        // ---- per-slot draft context caches (0..n_slots_-1) -----------------
         for (int l = 0; l < 3; ++l) {
             Layer & L = layers_[l];
-            if (L.local) {
-                const size_t slots = (size_t)WINDOW + BLOCK;
-                L.k_ctx = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV * 2, vram_bytes_, stream_));
-                L.v_ctx = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV * 2, vram_bytes_, stream_));
-                L.ctx_pos = static_cast<int32_t *>(dsg_alloc(allocs_, (size_t)WINDOW * 4, vram_bytes_, stream_));
-            } else {
-                const size_t slots = (size_t)ctx_;
-                L.k_ctx = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV, vram_bytes_, stream_));
-                L.d_ctx = static_cast<__half *>(dsg_alloc(allocs_, slots * N_HEAD_KV * 4 * 2, vram_bytes_, stream_));
-                L.v_ctx = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV, vram_bytes_, stream_));
-                L.vd_ctx = static_cast<__half *>(dsg_alloc(allocs_, slots * N_HEAD_KV * 4 * 2, vram_bytes_, stream_));
+            L.ctx_ptrs = DSparkLayerCtxPtrs{};
+            for (int s = 0; s < n_slots_; ++s) {
+                if (L.local) {
+                    const size_t slots = (size_t)WINDOW + BLOCK;
+                    L.ctx_ptrs.k[s]   = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV * 2, vram_bytes_, stream_));
+                    L.ctx_ptrs.v[s]   = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV * 2, vram_bytes_, stream_));
+                    L.ctx_ptrs.pos[s] = static_cast<int32_t *>(dsg_alloc(allocs_, (size_t)WINDOW * 4, vram_bytes_, stream_));
+                } else {
+                    const size_t slots = (size_t)ctx_;
+                    L.ctx_ptrs.k[s]  = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV, vram_bytes_, stream_));
+                    L.ctx_ptrs.d[s]  = static_cast<__half *>(dsg_alloc(allocs_, slots * N_HEAD_KV * 4 * 2, vram_bytes_, stream_));
+                    L.ctx_ptrs.v[s]  = static_cast<int8_t *>(dsg_alloc(allocs_, slots * N_KV, vram_bytes_, stream_));
+                    L.ctx_ptrs.vd[s] = static_cast<__half *>(dsg_alloc(allocs_, slots * N_HEAD_KV * 4 * 2, vram_bytes_, stream_));
+                }
             }
         }
 
-        // ---- shortlist head -------------------------------------------------
+        // ---- shortlist head (shared union across slots) --------------------
         {
             std::vector<uint32_t> ranks;
             {
@@ -459,49 +466,42 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
             }
             launch_dspark_gather_q8(w.lm_head, short_ids_, short_K_, short_head_.qs, short_head_.d,
                                     0, short_map_, stream_);
-            base_ = static_cast<float *>(dsg_alloc(allocs_, (size_t)GAMMA * rows * 4, vram_bytes_, stream_));
-            launch_dspark_fill(base_, (int64_t)GAMMA * rows, -INFINITY, stream_);
+            base_ = static_cast<float *>(dsg_alloc(allocs_, (size_t)n_slots_ * GAMMA * rows * 4, vram_bytes_, stream_));
+            launch_dspark_fill(base_, (int64_t)n_slots_ * GAMMA * rows, -INFINITY, stream_);
         }
 
-        // ---- per-call scratch ----------------------------------------------
+        // ---- per-call scratch sized for n_slots_ ---------------------------
         auto raw = [&](size_t bytes) { return dsg_alloc(allocs_, bytes, vram_bytes_, stream_); };
-        res_      = static_cast<uint16_t *>(raw((size_t)BLOCK * H * 2));
-        xn_       = static_cast<uint16_t *>(raw((size_t)BLOCK * H * 2));
-        q_        = static_cast<uint16_t *>(raw((size_t)BLOCK * N_Q * 2));
-        attn_o_   = static_cast<uint16_t *>(raw((size_t)BLOCK * N_Q * 2));
-        delta_    = static_cast<float *>(raw((size_t)BLOCK * H * 4));
-        act_      = static_cast<uint16_t *>(raw((size_t)BLOCK * inter_ * 2));
-        qkv_out_  = static_cast<float *>(raw((size_t)BLOCK * (N_Q + 2 * N_KV) * 4));
-        gu_out_   = static_cast<float *>(raw((size_t)BLOCK * 2 * inter_ * 4));
-        f_rnn_    = static_cast<uint16_t *>(raw((size_t)H * 2));
-        xin_      = static_cast<uint16_t *>(raw((size_t)BLOCK * H * 2));
-        kv_commit_= static_cast<float *>(raw((size_t)BLOCK * 2 * N_KV * 4));
-        cand_val_ = static_cast<float *>(raw((size_t)GAMMA * 1024 * 4));
-        cand_idx_ = static_cast<int32_t *>(raw((size_t)GAMMA * 1024 * 4));
-        cand_logits_ = static_cast<float *>(raw((size_t)GAMMA * 1024 * 4));
-        state_    = static_cast<uint16_t *>(raw((size_t)(GAMMA + 1) * RANK * 2));
-        latent_   = static_cast<uint16_t *>(raw((size_t)RANK * 2));
-        picks_    = static_cast<uint64_t *>(raw((size_t)GAMMA * 8));
-        part_     = static_cast<float *>(raw((size_t)GAMMA * 3 * RANK * 4));
-        tokens_   = static_cast<int32_t *>(raw((size_t)GAMMA * 4));
-        conf_     = static_cast<float *>(raw((size_t)GAMMA * 4));
+        const size_t ns = (size_t)n_slots_;
+        res_        = static_cast<uint16_t *>(raw(ns * BLOCK * H * 2));
+        xn_         = static_cast<uint16_t *>(raw(ns * BLOCK * H * 2));
+        h_pred_     = static_cast<uint16_t *>(raw(ns * GAMMA * H * 2));
+        q_          = static_cast<uint16_t *>(raw(ns * BLOCK * N_Q * 2));
+        attn_o_     = static_cast<uint16_t *>(raw(ns * BLOCK * N_Q * 2));
+        delta_      = static_cast<float *>(raw(ns * BLOCK * H * 4));
+        act_        = static_cast<uint16_t *>(raw(ns * BLOCK * inter_ * 2));
+        qkv_out_    = static_cast<float *>(raw(ns * BLOCK * (N_Q + 2 * N_KV) * 4));
+        gu_out_     = static_cast<float *>(raw(ns * BLOCK * 2 * inter_ * 4));
+        f_rnn_      = static_cast<uint16_t *>(raw(ns * H * 2));
+        xin_        = static_cast<uint16_t *>(raw((size_t)BLOCK * H * 2));
+        kv_commit_  = static_cast<float *>(raw((size_t)BLOCK * 2 * N_KV * 4));
+        cand_val_   = static_cast<float *>(raw(ns * GAMMA * 1024 * 4));
+        cand_idx_   = static_cast<int32_t *>(raw(ns * GAMMA * 1024 * 4));
+        cand_logits_= static_cast<float *>(raw(ns * GAMMA * 1024 * 4));
+        state_      = static_cast<uint16_t *>(raw(ns * (GAMMA + 1) * RANK * 2));
+        latent_     = static_cast<uint16_t *>(raw(ns * RANK * 2));
+        picks_      = static_cast<uint64_t *>(raw(ns * GAMMA * 8));
+        part_       = static_cast<float *>(raw(ns * GAMMA * 3 * RANK * 4));
+        tokens_     = static_cast<int32_t *>(raw((size_t)MAX_SLOTS * GAMMA * 4));
+        conf_       = static_cast<float *>(raw((size_t)MAX_SLOTS * GAMMA * 4));
         const int64_t ws_local = dspark_attention_ws_floats(WINDOW + BLOCK);
         const int64_t ws_global = dspark_attention_ws_floats(ctx_);
-        attn_ws_  = static_cast<float *>(raw((size_t)std::max(ws_local, ws_global) * 4));
-        topk_ws_  = static_cast<float *>(raw(256));
+        attn_ws_    = static_cast<float *>(raw(ns * (size_t)std::max(ws_local, ws_global) * 4));
+        topk_ws_    = static_cast<float *>(raw(256));
 
-        if (hipMemsetAsync(state_, 0, (size_t)(GAMMA + 1) * RANK * 2, stream_) != hipSuccess) {
-            throw std::runtime_error("mtp: state init failed");
-        }
-        if (hipMemsetAsync(f_rnn_, 0, (size_t)H * 2, stream_) != hipSuccess) {
-            throw std::runtime_error("mtp: f_rnn init failed");
-        }
-        // Step 8B: pinned + device param struct for the captured graphs
-        if (hipHostMalloc(reinterpret_cast<void **>(&h_dp_), sizeof(DSparkDraftParams)) != hipSuccess) {
-            throw std::runtime_error("mtp: dp host alloc failed");
-        }
-        std::memset(h_dp_, 0, sizeof(DSparkDraftParams));
-        d_dp_ = static_cast<DSparkDraftParams *>(dsg_alloc(allocs_, sizeof(DSparkDraftParams), vram_bytes_, stream_));
+        d_dp_  = static_cast<DSparkDraftParams *>(dsg_alloc(allocs_, sizeof(DSparkDraftParams), vram_bytes_, stream_));
+        d_dpn_ = static_cast<DSparkDraftNParams *>(dsg_alloc(allocs_, sizeof(DSparkDraftNParams), vram_bytes_, stream_));
+        d_bcp_ = static_cast<DSparkBatchCommitParams *>(dsg_alloc(allocs_, sizeof(DSparkBatchCommitParams), vram_bytes_, stream_));
         if (hipStreamSynchronize(stream_) != hipSuccess) {
             throw std::runtime_error("mtp: init stream sync failed");
         }
@@ -510,25 +510,75 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
         return false;
     }
 
+    // Build global-layer nkeys bucket schedule (shared across n_active = 1..n_slots_)
+    draft_buckets_.clear();
+    {
+        int nb = 1024;
+        while (nb < ctx_) nb <<= 1;
+        for (int b = 1024; b < nb; b <<= 1) draft_buckets_.push_back(std::min(b, ctx_));
+        draft_buckets_.push_back(std::min(nb, ctx_));
+        if (draft_buckets_.back() != ctx_) draft_buckets_.push_back(ctx_);
+    }
+
     reset();
     if (hipStreamSynchronize(stream_) != hipSuccess) return false;
     if (std::getenv("INKLING_MTP_NO_GRAPH") == nullptr) {
-        capture_draft_graphs();
+        capture_draft_nslot_graphs(1);
     }
-    std::printf("[dspark] drafter ready: layers=3 inter=%d ctx=%d short_K=%d vocab=%d vram=%.0f MiB\n",
-                inter_, ctx_, short_K_, vocab_, (double)vram_bytes_ / 1048576.0);
+    std::printf("[dspark] drafter ready: layers=3 inter=%d ctx=%d slots=%d short_K=%d vocab=%d vram=%.0f MiB\n",
+                inter_, ctx_, n_slots_, short_K_, vocab_, (double)vram_bytes_ / 1048576.0);
     std::fflush(stdout);
     return true;
 }
 
 void DSparkDrafter::reset() {
+    for (int s = 0; s < n_slots_; ++s) {
+        for (int l = 0; l < 3; ++l) {
+            if (layers_[l].ctx_ptrs.pos[s]) {
+                (void)hipMemsetAsync(layers_[l].ctx_ptrs.pos[s], 0xFF, (size_t)WINDOW * 4, stream_);
+            }
+        }
+        slot_length_[s] = 0;
+    }
+    if (f_rnn_) {
+        (void)hipMemsetAsync(f_rnn_, 0, (size_t)n_slots_ * N_EMBD * 2, stream_);
+    }
+    set_context_rows(0);
+}
+
+void DSparkDrafter::reset_slot(int slot) {
+    if (slot < 0 || slot >= n_slots_) return;
     for (int l = 0; l < 3; ++l) {
-        if (layers_[l].ctx_pos) {
-            (void)hipMemsetAsync(layers_[l].ctx_pos, 0xFF, (size_t)WINDOW * 4, stream_);
+        if (layers_[l].ctx_ptrs.pos[slot]) {
+            (void)hipMemsetAsync(layers_[l].ctx_ptrs.pos[slot], 0xFF, (size_t)WINDOW * 4, stream_);
         }
     }
-    length_ = 0;
-    set_context_rows(0);
+    if (f_rnn_) {
+        (void)hipMemsetAsync(f_rnn_ + (size_t)slot * N_EMBD, 0, (size_t)N_EMBD * 2, stream_);
+    }
+    slot_length_[slot] = 0;
+    bool any_active = false;
+    for (int s = 0; s < n_slots_; ++s) {
+        if (slot_length_[s] > 0) { any_active = true; break; }
+    }
+    if (!any_active) {
+        set_context_rows(0);
+    }
+}
+
+void DSparkDrafter::rewind_slot(int slot, int new_len) {
+    if (slot < 0 || slot >= n_slots_) return;
+    if (new_len <= 0) {
+        reset_slot(slot);
+        return;
+    }
+    if (new_len >= slot_length_[slot]) return;
+    for (int l = 0; l < 3; ++l) {
+        if (layers_[l].ctx_ptrs.pos[slot]) {
+            launch_dspark_rewind_ctx_pos(layers_[l].ctx_ptrs.pos[slot], new_len, stream_);
+        }
+    }
+    slot_length_[slot] = new_len;
 }
 
 void DSparkDrafter::set_context_rows(int rows) {
@@ -538,15 +588,17 @@ void DSparkDrafter::set_context_rows(int rows) {
     }
     short_extra_.resize((size_t)rows);
     short_E_ = rows;
-    // the dropped rows' base logits back to -inf (the GEMV only writes the rows in use)
-    for (int i = 0; i < GAMMA; ++i) {
+    // the dropped rows' base logits back to -inf (the GEMV/GEMM only writes the rows in use)
+    const int total_rows = n_slots_ * GAMMA;
+    for (int i = 0; i < total_rows; ++i) {
         launch_dspark_fill(base_ + (size_t)i * short_head_.rows + short_K_ + rows,
                            MAX_CTX_ROWS - rows, -INFINITY, stream_);
     }
 }
 
-bool DSparkDrafter::save_checkpoint(Checkpoint & out) const {
-    if (length_ <= 0 || ctx_ <= 0 || f_rnn_ == nullptr) return false;
+bool DSparkDrafter::save_slot_checkpoint(int slot, Checkpoint & out) const {
+    if (slot < 0 || slot >= n_slots_) return false;
+    if (slot_length_[slot] <= 0 || ctx_ <= 0 || f_rnn_ == nullptr) return false;
 
     size_t total_bytes = 0;
     for (int l = 0; l < 3; ++l) {
@@ -568,43 +620,39 @@ bool DSparkDrafter::save_checkpoint(Checkpoint & out) const {
         if (L.local) {
             const size_t kv_bytes = ((size_t)WINDOW + BLOCK) * N_KV * 2;
             const size_t pos_bytes = (size_t)WINDOW * 4;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.k_ctx, kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.k[slot], kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.v_ctx, kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.v[slot], kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_pos, pos_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.pos[slot], pos_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += pos_bytes;
         } else {
             const size_t kv_bytes = (size_t)ctx_ * N_KV;
             const size_t d_bytes  = (size_t)ctx_ * N_HEAD_KV * 4 * 2;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.k_ctx, kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.k[slot], kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.d_ctx, d_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.d[slot], d_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += d_bytes;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.v_ctx, kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.v[slot], kv_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(out.layers_blob.data() + off, L.vd_ctx, d_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(out.layers_blob.data() + off, L.ctx_ptrs.vd[slot], d_bytes, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
             off += d_bytes;
         }
     }
-    if (hipMemcpyAsync(out.f_rnn.data(), f_rnn_, (size_t)N_EMBD * 2, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
+    if (hipMemcpyAsync(out.f_rnn.data(), f_rnn_ + (size_t)slot * N_EMBD, (size_t)N_EMBD * 2, hipMemcpyDeviceToHost, stream_) != hipSuccess) return false;
     if (hipStreamSynchronize(stream_) != hipSuccess) return false;
 
-    out.length = length_;
+    out.length = slot_length_[slot];
     out.ctx = ctx_;
     out.short_E = short_E_;
     out.short_extra = short_extra_;
     return true;
 }
 
-bool DSparkDrafter::restore_checkpoint(const Checkpoint & ckpt) {
+bool DSparkDrafter::restore_slot_checkpoint(int slot, const Checkpoint & ckpt) {
+    if (slot < 0 || slot >= n_slots_) return false;
     if (ckpt.length <= 0 || ckpt.ctx != ctx_ || f_rnn_ == nullptr) return false;
-    if (ckpt.short_E < 0 || ckpt.short_E > short_E_ ||
-        (int)ckpt.short_extra.size() != ckpt.short_E ||
-        (int)short_extra_.size() < ckpt.short_E ||
-        !std::equal(ckpt.short_extra.begin(), ckpt.short_extra.end(), short_extra_.begin())) {
-        return false;
-    }
+    if (ckpt.short_E < 0 || (int)ckpt.short_extra.size() != ckpt.short_E) return false;
 
     size_t total_bytes = 0;
     for (int l = 0; l < 3; ++l) {
@@ -621,36 +669,56 @@ bool DSparkDrafter::restore_checkpoint(const Checkpoint & ckpt) {
         return false;
     }
 
+    // Check if any OTHER slot is currently active (shared union shortlist must not shrink)
+    bool other_active = false;
+    for (int s = 0; s < n_slots_; ++s) {
+        if (s != slot && slot_length_[s] > 0) { other_active = true; break; }
+    }
+    if (!other_active && ckpt.short_E <= short_E_ &&
+        (int)short_extra_.size() >= ckpt.short_E &&
+        std::equal(ckpt.short_extra.begin(), ckpt.short_extra.end(), short_extra_.begin())) {
+        set_context_rows(ckpt.short_E);
+    } else if (!ckpt.short_extra.empty()) {
+        note_tokens(ckpt.short_extra.data(), (int)ckpt.short_extra.size());
+    }
+
     size_t off = 0;
     for (int l = 0; l < 3; ++l) {
         const Layer & L = layers_[l];
         if (L.local) {
             const size_t kv_bytes = ((size_t)WINDOW + BLOCK) * N_KV * 2;
             const size_t pos_bytes = (size_t)WINDOW * 4;
-            if (hipMemcpyAsync(L.k_ctx, ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.k[slot], ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(L.v_ctx, ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.v[slot], ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(L.ctx_pos, ckpt.layers_blob.data() + off, pos_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.pos[slot], ckpt.layers_blob.data() + off, pos_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += pos_bytes;
         } else {
             const size_t kv_bytes = (size_t)ctx_ * N_KV;
             const size_t d_bytes  = (size_t)ctx_ * N_HEAD_KV * 4 * 2;
-            if (hipMemcpyAsync(L.k_ctx, ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.k[slot], ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(L.d_ctx, ckpt.layers_blob.data() + off, d_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.d[slot], ckpt.layers_blob.data() + off, d_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += d_bytes;
-            if (hipMemcpyAsync(L.v_ctx, ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.v[slot], ckpt.layers_blob.data() + off, kv_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += kv_bytes;
-            if (hipMemcpyAsync(L.vd_ctx, ckpt.layers_blob.data() + off, d_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
+            if (hipMemcpyAsync(L.ctx_ptrs.vd[slot], ckpt.layers_blob.data() + off, d_bytes, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
             off += d_bytes;
         }
     }
-    if (hipMemcpyAsync(f_rnn_, ckpt.f_rnn.data(), (size_t)N_EMBD * 2, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
-    set_context_rows(ckpt.short_E);
+    if (hipMemcpyAsync(f_rnn_ + (size_t)slot * N_EMBD, ckpt.f_rnn.data(), (size_t)N_EMBD * 2, hipMemcpyHostToDevice, stream_) != hipSuccess) return false;
     if (hipStreamSynchronize(stream_) != hipSuccess) return false;
-    length_ = ckpt.length;
+    slot_length_[slot] = ckpt.length;
     return true;
+}
+
+bool DSparkDrafter::save_checkpoint(Checkpoint & out) const {
+    return save_slot_checkpoint(0, out);
+}
+
+bool DSparkDrafter::restore_checkpoint(const Checkpoint & ckpt) {
+    return restore_slot_checkpoint(0, ckpt);
 }
 
 void DSparkDrafter::note_tokens(const int32_t * ids, int n) {
@@ -675,7 +743,7 @@ void DSparkDrafter::note_tokens(const int32_t * ids, int n) {
     short_E_ += (int)add.size();
 }
 
-void DSparkDrafter::run_commit_piece(const uint16_t * feats, int n, int start, bool last,
+void DSparkDrafter::run_commit_piece(int slot, const uint16_t * feats, int n, int start, bool last,
                                      const DSparkDraftParams * dp) {
     for (int l = 0; l < 3; ++l) {
         Layer & L = layers_[l];
@@ -683,24 +751,23 @@ void DSparkDrafter::run_commit_piece(const uint16_t * feats, int n, int start, b
                                   dp, dp ? 1 : 0);
         launch_dspark_gemv(L.wkv_ctx, xin_, N_EMBD, /*x_bf16=*/true, n, kv_commit_, 2 * N_KV,
                            stream_, dp, dp ? 2 : 0);
-        launch_dspark_ctx_kv_store(kv_commit_, n, start, L.local ? WINDOW : ctx_, L.k_norm_ctx,
-                                   L.local, L.k_ctx, L.d_ctx, L.v_ctx, L.vd_ctx, L.ctx_pos,
-                                   stream_, dp);
+        launch_dspark_ctx_kv_store_slot(kv_commit_, n, start, L.local ? WINDOW : ctx_, L.k_norm_ctx,
+                                        L.local, slot, L.ctx_ptrs, stream_, dp);
     }
     if (last) {
         if (dp != nullptr) {
-            // dp mode 2: the single row ncommit - 1 (graph-static source offset)
+            // dp mode 2: single row row_off + ncommit - 1 -> f_rnn_[dp->slot]
             launch_dspark_mix_rmsnorm(feats, 1, alpha_ + 12,
                                       f_norm_, f_rnn_, stream_, dp, 2);
         } else {
             launch_dspark_mix_rmsnorm(feats + (size_t)(n - 1) * 4 * N_EMBD, 1, alpha_ + 12,
-                                      f_norm_, f_rnn_, stream_, nullptr, 0);
+                                      f_norm_, f_rnn_ + (size_t)slot * N_EMBD, stream_, nullptr, 0);
         }
     }
 }
 
-void DSparkDrafter::commit(const uint16_t * d_feats, int n, int start) {
-    if (n <= 0 || d_feats == nullptr) return;
+void DSparkDrafter::commit_slot(int slot, const uint16_t * d_feats, int n, int start, int row_off) {
+    if (slot < 0 || slot >= n_slots_ || n <= 0 || d_feats == nullptr) return;
     if (n <= BLOCK) {
         if (d_feats != d_taps_base_) {
             if (commit_graph_exec_ != nullptr) {
@@ -711,15 +778,23 @@ void DSparkDrafter::commit(const uint16_t * d_feats, int n, int start) {
         }
         if (commit_graph_exec_ == nullptr && std::getenv("INKLING_MTP_NO_GRAPH") == nullptr &&
             d_dp_ != nullptr) {
-            // Lazy one-time capture: needs an idle stream (this is the tap hook,
-            // i.e. right after a prefill chunk, which already syncs).
+            // Single one-time capture serving ALL slots and ALL row_off offsets (0 recaptures!)
             if (hipStreamSynchronize(stream_) == hipSuccess) {
+                DSparkDraftParams dummy{};
+                dummy.ncommit = 1;
+                dummy.pos     = start;
+                dummy.slot    = slot;
+                dummy.row_off = row_off;
+                launch_dspark_set_params(d_dp_, dummy, stream_);
+                (void)hipStreamSynchronize(stream_);
                 hipGraph_t g = nullptr;
                 if (hipStreamBeginCapture(stream_, hipStreamCaptureModeThreadLocal) == hipSuccess) {
-                    run_commit_piece(d_feats, BLOCK, start, /*last=*/true, d_dp_);
+                    run_commit_piece(slot, d_feats, BLOCK, start, /*last=*/true, d_dp_);
                     if (hipStreamEndCapture(stream_, &g) == hipSuccess) {
                         if (hipGraphInstantiate(&commit_graph_exec_, g, nullptr, nullptr, 0) != hipSuccess) {
                             commit_graph_exec_ = nullptr;
+                        } else {
+                            ++commit_graph_captures_;
                         }
                         (void)hipGraphDestroy(g);
                     }
@@ -727,35 +802,132 @@ void DSparkDrafter::commit(const uint16_t * d_feats, int n, int start) {
             }
         }
         if (commit_graph_exec_ != nullptr) {
-            // Step 8B: one captured graph; n/start ride in the 32-byte param struct
-            // uploaded by value so back-to-back commit() + draft() never race.
             DSparkDraftParams p{};
             p.ncommit = n;
             p.pos     = start;
+            p.slot    = slot;
+            p.row_off = row_off;
             launch_dspark_set_params(d_dp_, p, stream_);
-            {
-                hipError_t ge = hipGraphLaunch(commit_graph_exec_, stream_);
-                if (std::getenv("INKLING_MTP_GRAPH_SYNC") != nullptr) {
-                    hipError_t se = hipStreamSynchronize(stream_);
-                    std::fprintf(stderr, "[dspark] commit graph n=%d start=%d dp(ncommit=%d pos=%d) launch=%d sync=%d (%s)\n",
-                                 n, start, p.ncommit, p.pos, (int)ge, (int)se, hipGetErrorString(se));
-                    std::fflush(stderr);
-                }
-                if (ge != hipSuccess) {
-                    std::fprintf(stderr, "[dspark] commit graph launch failed: %s\n", hipGetErrorString(ge));
-                    std::abort();
-                }
+            hipError_t ge = hipGraphLaunch(commit_graph_exec_, stream_);
+            if (ge != hipSuccess) {
+                std::fprintf(stderr, "[dspark] commit_slot(%d) graph launch failed: %s\n",
+                             slot, hipGetErrorString(ge));
+                std::abort();
             }
-            length_ = start + n;
+            slot_length_[slot] = start + n;
             return;
         }
     }
-    // pieces of BLOCK rows (the m-row GEMV holds BLOCK accumulators)
+    // Chunked path for prefill (n > BLOCK) or when graphs are disabled
+    const uint16_t * base = d_feats + (size_t)row_off * 4 * N_EMBD;
     for (int r0 = 0; r0 < n; r0 += BLOCK) {
         const int k = std::min(BLOCK, n - r0);
-        run_commit_piece(d_feats + (size_t)r0 * 4 * N_EMBD, k, start + r0, r0 + k == n, nullptr);
+        run_commit_piece(slot, base + (size_t)r0 * 4 * N_EMBD, k, start + r0, r0 + k == n, nullptr);
     }
-    length_ = start + n;
+    slot_length_[slot] = start + n;
+}
+
+void DSparkDrafter::commit(const uint16_t * d_feats, int n, int start) {
+    commit_slot(0, d_feats, n, start, 0);
+}
+
+void DSparkDrafter::run_commit_batch_piece(const uint16_t * feats,
+                                           const DSparkBatchCommitParams * bcp) {
+    for (int l = 0; l < 3; ++l) {
+        Layer & L = layers_[l];
+        launch_dspark_mix_rmsnorm_batch(feats, alpha_ + 4 * l, L.ctx_norm, xin_, bcp,
+                                        /*rnn_update=*/false, stream_);
+        launch_dspark_gemv_batch_commit(L.wkv_ctx, xin_, N_EMBD, kv_commit_, 2 * N_KV,
+                                        bcp, stream_);
+        launch_dspark_ctx_kv_store_batch(kv_commit_, L.local ? WINDOW : ctx_, L.k_norm_ctx,
+                                         L.local, L.ctx_ptrs, bcp, stream_);
+    }
+    launch_dspark_mix_rmsnorm_batch(feats, alpha_ + 12, f_norm_, f_rnn_, bcp,
+                                    /*rnn_update=*/true, stream_);
+}
+
+void DSparkDrafter::commit_batch(const uint16_t * d_feats, int n_rows, const int * slots,
+                                 const int * pos, const int * src_rows, uint32_t rnn_mask) {
+    if (n_rows <= 0 || d_feats == nullptr || slots == nullptr || pos == nullptr) return;
+    if (n_rows == 1) {
+        // Note: commit_slot always updates f_rnn_[slots[0]], matching single-slot semantics.
+        commit_slot(slots[0], d_feats, 1, pos[0], src_rows ? src_rows[0] : 0);
+        return;
+    }
+    if (d_feats != d_batch_taps_base_) {
+        if (commit_batch_graph_exec_ != nullptr) {
+            (void)hipGraphExecDestroy(commit_batch_graph_exec_);
+            commit_batch_graph_exec_ = nullptr;
+        }
+        d_batch_taps_base_ = d_feats;
+    }
+    if (commit_batch_graph_exec_ == nullptr && std::getenv("INKLING_MTP_NO_GRAPH") == nullptr &&
+        d_bcp_ != nullptr) {
+        if (hipStreamSynchronize(stream_) == hipSuccess) {
+            DSparkBatchCommitParams dummy{};
+            dummy.n_rows = 1;
+            dummy.rnn_mask = 1u;
+            dummy.slot[0] = (slots[0] >= 0 && slots[0] < n_slots_) ? slots[0] : 0;
+            dummy.pos[0] = pos[0];
+            dummy.src_row[0] = src_rows ? src_rows[0] : 0;
+            launch_dspark_set_batch_commit_params(d_bcp_, dummy, stream_);
+            (void)hipStreamSynchronize(stream_);
+            hipGraph_t g = nullptr;
+            if (hipStreamBeginCapture(stream_, hipStreamCaptureModeThreadLocal) == hipSuccess) {
+                run_commit_batch_piece(d_feats, d_bcp_);
+                if (hipStreamEndCapture(stream_, &g) == hipSuccess) {
+                    if (hipGraphInstantiate(&commit_batch_graph_exec_, g, nullptr, nullptr, 0) != hipSuccess) {
+                        commit_batch_graph_exec_ = nullptr;
+                    } else {
+                        ++commit_graph_captures_;
+                    }
+                    (void)hipGraphDestroy(g);
+                }
+            }
+        }
+    }
+
+    if (commit_batch_graph_exec_ != nullptr) {
+        for (int r0 = 0; r0 < n_rows; r0 += BLOCK) {
+            const int k = std::min(BLOCK, n_rows - r0);
+            DSparkBatchCommitParams p{};
+            int valid = 0;
+            uint32_t mask = 0u;
+            for (int j = 0; j < k; ++j) {
+                const int s = slots[r0 + j];
+                if (s < 0 || s >= n_slots_) continue;
+                p.slot[valid]    = s;
+                p.pos[valid]     = pos[r0 + j];
+                p.src_row[valid] = src_rows ? src_rows[r0 + j] : (r0 + j);
+                if ((rnn_mask >> (r0 + j)) & 1u) mask |= (1u << valid);
+                ++valid;
+            }
+            if (valid <= 0) continue;
+            p.n_rows   = valid;
+            p.rnn_mask = mask;
+            launch_dspark_set_batch_commit_params(d_bcp_, p, stream_);
+            hipError_t ge = hipGraphLaunch(commit_batch_graph_exec_, stream_);
+            if (ge != hipSuccess) {
+                std::fprintf(stderr, "[dspark] commit_batch graph launch failed: %s\n",
+                             hipGetErrorString(ge));
+                std::abort();
+            }
+            for (int j = 0; j < valid; ++j) {
+                slot_length_[p.slot[j]] = p.pos[j] + 1;
+            }
+        }
+        return;
+    }
+
+    // Fallback when graphs are disabled
+    for (int j = 0; j < n_rows; ++j) {
+        const int s = slots[j];
+        if (s < 0 || s >= n_slots_) continue;
+        const int sr = src_rows ? src_rows[j] : j;
+        const bool is_last = ((rnn_mask >> j) & 1u) != 0u;
+        run_commit_piece(s, d_feats + (size_t)sr * 4 * N_EMBD, 1, pos[j], is_last, nullptr);
+        slot_length_[s] = pos[j] + 1;
+    }
 }
 
 static void dsg_report(const char * tag, hipStream_t stream, const uint16_t * p, int n) {
@@ -859,128 +1031,167 @@ double DSparkDrafter::debug_shortlist_check() {
     return worst;
 }
 
-void DSparkDrafter::run_draft_body(const DSparkDraftParams * dp, int anchor, int P) {
-    launch_dspark_embed_block(w_->tok_embd, w_->tok_norm, mask_embed_, layers_[0].in_norm,
-                              anchor, res_, xn_, picks_, stream_, dp);
+void DSparkDrafter::run_draft_nslot_body(int n_active, DSparkDraftNParams val, int nkeys_cap,
+                                         const DSparkDraftNParams * dpn) {
+    const int B_tot = n_active * BLOCK;
+    const int G_tot = n_active * GAMMA;
+
+    launch_dspark_embed_block_nslot(w_->tok_embd, w_->tok_norm, mask_embed_, layers_[0].in_norm,
+                                    n_active, val, res_, xn_, picks_, stream_, dpn);
     for (int l = 0; l < 3; ++l) {
         Layer & L = layers_[l];
-        launch_dspark_gemv(L.qkv, xn_, N_EMBD, /*x_bf16=*/true, BLOCK, qkv_out_, N_Q + 2 * N_KV,
+        launch_dspark_gemv(L.qkv, xn_, N_EMBD, /*x_bf16=*/true, B_tot, qkv_out_, N_Q + 2 * N_KV,
                            stream_);
-        launch_dspark_qkv_rope(qkv_out_, L.q_norm, L.k_norm, P, q_, L.local, ctx_,
-                               L.k_ctx, L.d_ctx, L.v_ctx, L.vd_ctx, stream_, dp);
-        const int nkeys = L.local ? (WINDOW + BLOCK) : std::min(P + BLOCK, ctx_);
+        launch_dspark_qkv_rope_nslot(qkv_out_, L.q_norm, L.k_norm, n_active, val, L.local, ctx_,
+                                     L.ctx_ptrs, q_, stream_, dpn);
+        const int nkeys = L.local ? (WINDOW + BLOCK) : nkeys_cap;
         const int n_chunks = dspark_attention_chunks(nkeys);
         const int chunk = dspark_attention_chunk_len(nkeys);
-        launch_dspark_attention(q_, nkeys, L.local, L.local ? WINDOW : ctx_, L.k_ctx, L.d_ctx,
-                                L.v_ctx, L.vd_ctx, L.ctx_pos, P, attn_ws_, attn_o_, stream_,
-                                dp, n_chunks, chunk);
-        launch_dspark_gemv(L.wo, attn_o_, N_Q, /*x_bf16=*/true, BLOCK, delta_, N_EMBD, stream_);
-        launch_dspark_add_rmsnorm(res_, delta_, L.post_norm, xn_, BLOCK, stream_);
-        launch_dspark_gemv(L.gate_up, xn_, N_EMBD, /*x_bf16=*/true, BLOCK, gu_out_, 2 * inter_,
+        launch_dspark_attention_nslot(q_, n_active, val, nkeys_cap, L.local,
+                                      L.local ? WINDOW : ctx_, L.ctx_ptrs, attn_ws_, attn_o_,
+                                      stream_, dpn, n_chunks, chunk);
+        launch_dspark_gemv(L.wo, attn_o_, N_Q, /*x_bf16=*/true, B_tot, delta_, N_EMBD, stream_);
+        launch_dspark_add_rmsnorm(res_, delta_, L.post_norm, xn_, B_tot, stream_);
+        launch_dspark_gemv(L.gate_up, xn_, N_EMBD, /*x_bf16=*/true, B_tot, gu_out_, 2 * inter_,
                            stream_);
-        launch_dspark_silu_mul(gu_out_, BLOCK, inter_, act_, stream_);
-        launch_dspark_gemv(L.w_down, act_, inter_, /*x_bf16=*/true, BLOCK, delta_, N_EMBD, stream_);
+        launch_dspark_silu_mul(gu_out_, B_tot, inter_, act_, stream_);
+        launch_dspark_gemv(L.w_down, act_, inter_, /*x_bf16=*/true, B_tot, delta_, N_EMBD, stream_);
         const uint16_t * nxt = (l < 2) ? layers_[l + 1].in_norm : final_norm_;
-        launch_dspark_add_rmsnorm(res_, delta_, nxt, xn_, BLOCK, stream_);
+        launch_dspark_add_rmsnorm(res_, delta_, nxt, xn_, B_tot, stream_);
     }
-    // base logits over the shortlist head for rows 1..7 (row 0 is the anchor's mask).
-    // The captured graph keeps the MAX row stride so base_ never moves; the active
-    // row count rides in dp->head_rows.
-    const int head_rows = short_K_ + (dp ? MAX_CTX_ROWS : short_E_);
-    launch_dspark_gemv(short_head_, xn_ + (size_t)N_EMBD, N_EMBD, /*x_bf16=*/true, GAMMA,
-                       base_, short_head_.rows, stream_, dp, 1, head_rows);
-    launch_dspark_topk_candidates(base_, GAMMA, short_K_ + short_E_, short_map_,
-                                  cand_val_, cand_idx_, topk_ws_, stream_, dp,
+
+    // Prediction rows 1..7 per active slot -> shortlist head + Top-1024 + Markov head.
+    // For n_active == 1, xn_ + N_EMBD is already contiguous (zero extra copy, 0% solo regression).
+    const uint16_t * h_pred = nullptr;
+    if (n_active == 1) {
+        h_pred = xn_ + (size_t)N_EMBD;
+    } else {
+        launch_dspark_gather_pred_rows(xn_, h_pred_, n_active, stream_);
+        h_pred = h_pred_;
+    }
+
+    const int head_rows = short_K_ + (dpn ? MAX_CTX_ROWS : short_E_);
+    const int32_t * d_head_rows = dpn ? &dpn->head_rows : nullptr;
+    launch_dspark_gemv_shortlist(short_head_, h_pred, N_EMBD, G_tot, base_, short_head_.rows,
+                                 head_rows, d_head_rows, stream_);
+    launch_dspark_topk_candidates(base_, G_tot, short_K_ + short_E_, short_map_,
+                                  cand_val_, cand_idx_, topk_ws_, stream_, d_head_rows,
                                   short_head_.rows);
-    launch_dspark_markov_pre(rnn_w_, xn_ + (size_t)N_EMBD, f_rnn_, GAMMA, part_, stream_);
+    launch_dspark_markov_pre_nslot(rnn_w_, h_pred, f_rnn_, n_active, val, GAMMA, part_,
+                                   stream_, dpn);
     for (int i = 0; i < GAMMA; ++i) {
-        launch_dspark_markov_step(i, rnn_w_, rnn_b_, w1_, part_, picks_, cand_idx_, anchor,
-                                  state_, latent_, stream_, dp);
-        launch_dspark_markov_logits(i, fold_w_, fold_b_, cand_val_, cand_idx_, latent_, GAMMA,
-                                    cand_logits_, picks_, stream_);
+        launch_dspark_markov_step_nslot(i, rnn_w_, rnn_b_, w1_, part_, picks_, cand_idx_,
+                                        n_active, val, state_, latent_, stream_, dpn);
+        launch_dspark_markov_logits_nslot(i, fold_w_, fold_b_, cand_val_, cand_idx_, latent_,
+                                          n_active, GAMMA, cand_logits_, picks_, stream_);
     }
-    launch_dspark_markov_finish(cand_idx_, cand_logits_, picks_, tokens_, conf_, stream_);
+    launch_dspark_markov_finish_nslot(cand_idx_, cand_logits_, picks_, n_active, val,
+                                      tokens_, conf_, stream_, dpn);
 }
 
-// Step 8B: capture the whole draft() pipeline as one static hipGraphExec_t per
-// nkeys bucket.  Every dynamic per-call value (anchor, P, nkeys_global,
-// head_rows) is read from d_dp_ by the kernels, so a graph launch + one 32-byte
-// by-value param kernel is the entire per-call host cost.
-void DSparkDrafter::capture_draft_graphs() {
-    if (d_dp_ == nullptr) return;
-    int nb = 1024;
-    while (nb < ctx_) nb <<= 1;
-    std::vector<int> buckets;
-    for (int b = 1024; b < nb; b <<= 1) buckets.push_back(b);
-    buckets.push_back(nb);
-    if (buckets.back() != ctx_) buckets.push_back(ctx_);
+// Capture the whole draft_nslot(n_active) pipeline as one static hipGraphExec_t
+// per global-layer nkeys bucket. Every per-call dynamic value (slot[], anchor[],
+// pos[], out_buf[], nkeys_global[], head_rows) is read from d_dpn_.
+void DSparkDrafter::capture_draft_nslot_graphs(int n_active) {
+    if (d_dpn_ == nullptr || n_active < 1 || n_active > n_slots_) return;
+    if (!draft_nslot_execs_[n_active].empty()) return;
     if (hipStreamSynchronize(stream_) != hipSuccess) return;
-    for (int b : buckets) {
-        const int cap = std::min(b, ctx_);
+
+    DSparkDraftNParams dummy{};
+    for (int i = 0; i < n_active; ++i) {
+        dummy.slot[i]         = i;
+        dummy.out_buf[i]      = i;
+        dummy.nkeys_global[i] = BLOCK;
+    }
+    dummy.head_rows = short_K_;
+    launch_dspark_set_params_n(d_dpn_, dummy, stream_);
+    if (hipStreamSynchronize(stream_) != hipSuccess) return;
+
+    std::vector<hipGraphExec_t> execs;
+    execs.reserve(draft_buckets_.size());
+    for (int cap : draft_buckets_) {
         hipGraph_t g = nullptr;
         if (hipStreamBeginCapture(stream_, hipStreamCaptureModeThreadLocal) != hipSuccess) {
-            std::fprintf(stderr, "[dspark] graph capture begin failed (bucket %d)\n", b);
+            std::fprintf(stderr, "[dspark] draft_nslot(%d) graph capture begin failed (bucket %d)\n",
+                         n_active, cap);
+            for (hipGraphExec_t ex : execs) if (ex) (void)hipGraphExecDestroy(ex);
             return;
         }
-        // capture with the bucket's maximum nkeys so the captured split grid and
-        // chunk length match every launch inside the bucket
-        run_draft_body(d_dp_, 0, std::max(0, cap - BLOCK));
+        run_draft_nslot_body(n_active, dummy, cap, d_dpn_);
         if (hipStreamEndCapture(stream_, &g) != hipSuccess) {
-            std::fprintf(stderr, "[dspark] graph capture end failed (bucket %d)\n", b);
+            std::fprintf(stderr, "[dspark] draft_nslot(%d) graph capture end failed (bucket %d)\n",
+                         n_active, cap);
+            for (hipGraphExec_t ex : execs) if (ex) (void)hipGraphExecDestroy(ex);
             return;
         }
         hipGraphExec_t ex = nullptr;
         if (hipGraphInstantiate(&ex, g, nullptr, nullptr, 0) != hipSuccess) {
-            std::fprintf(stderr, "[dspark] graph instantiate failed (bucket %d)\n", b);
+            std::fprintf(stderr, "[dspark] draft_nslot(%d) graph instantiate failed (bucket %d)\n",
+                         n_active, cap);
             (void)hipGraphDestroy(g);
+            for (hipGraphExec_t e2 : execs) if (e2) (void)hipGraphExecDestroy(e2);
             return;
         }
         (void)hipGraphDestroy(g);
-        draft_buckets_.push_back(cap);
-        draft_execs_.push_back(ex);
+        execs.push_back(ex);
+        ++draft_graph_captures_;
     }
-    std::printf("[dspark] captured %zu static draft HIP graphs\n",
-                draft_execs_.size());
-    std::fflush(stdout);
+    draft_nslot_execs_[n_active] = std::move(execs);
+    if (n_active == 1) {
+        std::printf("[dspark] captured %zu static solo draft HIP graphs (slot-agnostic)\n",
+                    draft_nslot_execs_[1].size());
+        std::fflush(stdout);
+    }
 }
 
-DSparkDraft DSparkDrafter::draft(int32_t anchor, int P) {
-    if (anchor < 0 || anchor >= vocab_) {
-        std::fprintf(stderr, "[dspark] anchor %d out of range\n", anchor);
+DSparkDraft DSparkDrafter::draft_slot(int slot, int32_t anchor, int P, int out_buf) {
+    if (slot < 0 || slot >= n_slots_ || anchor < 0 || anchor >= vocab_) {
+        std::fprintf(stderr, "[dspark] bad slot %d or anchor %d (n_slots=%d, vocab=%d)\n",
+                     slot, anchor, n_slots_, vocab_);
         return {};
     }
+    out_buf = std::max(0, std::min((int)MAX_SLOTS - 1, out_buf));
     const bool dbg = std::getenv("INKLING_MTP_DEBUG_K") != nullptr;
-    DSparkDraftParams p{};
-    p.anchor       = anchor;
-    p.pos          = P;
-    p.nkeys_global = std::min(P + BLOCK, ctx_);
-    p.head_rows    = short_K_ + short_E_;
-    p.ncommit      = BLOCK;
-    if (!dbg && !draft_execs_.empty()) {
-        int idx = (int)draft_execs_.size() - 1;
+
+    DSparkDraftNParams p{};
+    p.slot[0]         = slot;
+    p.anchor[0]       = anchor;
+    p.pos[0]          = P;
+    p.out_buf[0]      = out_buf;
+    p.nkeys_global[0] = std::min(P + BLOCK, ctx_);
+    p.head_rows       = short_K_ + short_E_;
+
+    if (!dbg && std::getenv("INKLING_MTP_NO_GRAPH") == nullptr &&
+        draft_nslot_execs_[1].empty()) {
+        capture_draft_nslot_graphs(1);
+    }
+    if (!dbg && !draft_nslot_execs_[1].empty()) {
+        int idx = (int)draft_nslot_execs_[1].size() - 1;
         for (size_t i = 0; i < draft_buckets_.size(); ++i) {
-            if (draft_buckets_[i] >= p.nkeys_global) { idx = (int)i; break; }
+            if (draft_buckets_[i] >= p.nkeys_global[0]) { idx = (int)i; break; }
         }
-        launch_dspark_set_params(d_dp_, p, stream_);
+        launch_dspark_set_params_n(d_dpn_, p, stream_);
         {
-            hipError_t ge = hipGraphLaunch(draft_execs_[(size_t)idx], stream_);
+            hipError_t ge = hipGraphLaunch(draft_nslot_execs_[1][(size_t)idx], stream_);
             if (std::getenv("INKLING_MTP_GRAPH_SYNC") != nullptr) {
                 hipError_t se = hipStreamSynchronize(stream_);
-                std::fprintf(stderr, "[dspark] draft graph bucket=%d idx=%d launch=%d sync=%d (%s)\n",
-                             p.nkeys_global, idx, (int)ge, (int)se, hipGetErrorString(se));
+                std::fprintf(stderr, "[dspark] draft_slot(%d) graph bucket=%d idx=%d launch=%d sync=%d (%s)\n",
+                             slot, p.nkeys_global[0], idx, (int)ge, (int)se, hipGetErrorString(se));
                 std::fflush(stderr);
             }
             if (ge != hipSuccess) {
-                std::fprintf(stderr, "[dspark] draft graph launch failed: %s\n", hipGetErrorString(ge));
+                std::fprintf(stderr, "[dspark] draft_slot(%d) graph launch failed: %s\n",
+                             slot, hipGetErrorString(ge));
                 std::abort();
             }
         }
         DSparkDraft d;
-        d.tokens = tokens_;
-        d.conf = conf_;
+        d.tokens = tokens_ + (size_t)out_buf * GAMMA;
+        d.conf   = conf_   + (size_t)out_buf * GAMMA;
         return d;
     }
-    run_draft_body(nullptr, anchor, P);
+
+    run_draft_nslot_body(1, p, p.nkeys_global[0], nullptr);
     static bool dbg_once = dbg;
     if (dbg_once) {
         dbg_once = false;
@@ -996,7 +1207,7 @@ DSparkDraft DSparkDrafter::draft(int32_t anchor, int P) {
         (void)hipMemcpy(cv, cand_val_, sizeof(cv), hipMemcpyDeviceToHost);
         (void)hipMemcpy(ci, cand_idx_, sizeof(ci), hipMemcpyDeviceToHost);
         (void)hipMemcpy(base_row, base_, sizeof(base_row), hipMemcpyDeviceToHost);
-        std::printf("[mtp-dbg] rows=%d head0: base[0..7]=", short_K_ + short_E_);
+        std::printf("[mtp-dbg] slot=%d rows=%d head0: base[0..7]=", slot, short_K_ + short_E_);
         for (int i = 0; i < 8; ++i) std::printf("%.3f ", base_row[i]);
         std::printf("| top cands (val,id):");
         for (int i = 0; i < 8; ++i) std::printf(" (%.3f,%d)", cv[i], ci[i]);
@@ -1004,9 +1215,71 @@ DSparkDraft DSparkDrafter::draft(int32_t anchor, int P) {
         std::fflush(stdout);
     }
     DSparkDraft d;
-    d.tokens = tokens_;
-    d.conf = conf_;
+    d.tokens = tokens_ + (size_t)out_buf * GAMMA;
+    d.conf   = conf_   + (size_t)out_buf * GAMMA;
     return d;
+}
+
+DSparkDraft DSparkDrafter::draft(int32_t anchor, int P) {
+    return draft_slot(0, anchor, P, 0);
+}
+
+bool DSparkDrafter::draft_nslot(int n_active, const int * slots,
+                                const int32_t * anchors, const int * pos,
+                                DSparkDraft * outs) {
+    if (n_active < 1 || n_active > n_slots_ || !slots || !anchors || !pos || !outs) {
+        std::fprintf(stderr, "[dspark] draft_nslot: bad n_active=%d (n_slots=%d)\n",
+                     n_active, n_slots_);
+        return false;
+    }
+    DSparkDraftNParams p{};
+    int max_nkeys = BLOCK;
+    for (int i = 0; i < n_active; ++i) {
+        if (slots[i] < 0 || slots[i] >= n_slots_ || anchors[i] < 0 || anchors[i] >= vocab_) {
+            std::fprintf(stderr, "[dspark] draft_nslot: bad slot[%d]=%d or anchor=%d\n",
+                         i, slots[i], anchors[i]);
+            return false;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (slots[j] == slots[i]) {
+                std::fprintf(stderr, "[dspark] draft_nslot: duplicate slot %d\n", slots[i]);
+                return false;
+            }
+        }
+        const int nk = std::min(pos[i] + BLOCK, ctx_);
+        p.slot[i]         = slots[i];
+        p.anchor[i]       = anchors[i];
+        p.pos[i]          = pos[i];
+        p.out_buf[i]      = i;
+        p.nkeys_global[i] = nk;
+        if (nk > max_nkeys) max_nkeys = nk;
+        outs[i].tokens = tokens_ + (size_t)i * GAMMA;
+        outs[i].conf   = conf_   + (size_t)i * GAMMA;
+    }
+    p.head_rows = short_K_ + short_E_;
+
+    const bool dbg = std::getenv("INKLING_MTP_DEBUG_K") != nullptr;
+    if (!dbg && std::getenv("INKLING_MTP_NO_GRAPH") == nullptr &&
+        draft_nslot_execs_[n_active].empty()) {
+        capture_draft_nslot_graphs(n_active);
+    }
+    if (!dbg && !draft_nslot_execs_[n_active].empty()) {
+        int idx = (int)draft_nslot_execs_[n_active].size() - 1;
+        for (size_t i = 0; i < draft_buckets_.size(); ++i) {
+            if (draft_buckets_[i] >= max_nkeys) { idx = (int)i; break; }
+        }
+        launch_dspark_set_params_n(d_dpn_, p, stream_);
+        hipError_t ge = hipGraphLaunch(draft_nslot_execs_[n_active][(size_t)idx], stream_);
+        if (ge != hipSuccess) {
+            std::fprintf(stderr, "[dspark] draft_nslot(%d) graph launch failed: %s\n",
+                         n_active, hipGetErrorString(ge));
+            std::abort();
+        }
+        return true;
+    }
+
+    run_draft_nslot_body(n_active, p, max_nkeys, nullptr);
+    return true;
 }
 
 } // namespace inkling

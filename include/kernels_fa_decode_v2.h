@@ -181,7 +181,9 @@ void launch_sparse_global_select_v2_mrows(
         const StepMeta * d_meta,                       // [nrows]
         int             sparse_pages,
         hipStream_t     stream,
-        int             nrows);
+        int             nrows,
+        const SparseGlobalPageMeta * meta_table = nullptr,
+        const int32_t              * slot_id_ptr = nullptr);
 
 // ----------------------------------------------------------------------------
 // 3. Sparse Global decode FA over the selected 64-token pages (8 layers)

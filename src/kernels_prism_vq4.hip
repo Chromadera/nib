@@ -468,7 +468,7 @@ prism_hybrid_combine_epi_kernel(const float * __restrict__ gpu_partial,
 //    - R_PER_WARP = 4 (32 rows/CTA -> 16x less s_cb loads vs 4-row CTA!)
 //    - Bit-exact to single-token decode (passes selftest A, B, C!)
 // ============================================================================
-static constexpr int PRISM_VG_MAXU = 64; // Matches Nib VG_MOE_MAXU
+static constexpr int PRISM_VG_MAXU = N_EXPERT; // 128, matches Nib VG_MOE_MAXU
 
 template <bool IS_12B, int R_PER_WARP>
 __global__ void __launch_bounds__(256)
@@ -487,10 +487,11 @@ prism_verify_moe_gu_kernel(const float   * __restrict__ cb,
     if (u >= *d_num_unique) {
         return;
     }
-    const int cnt = exp_tok_cnt[u];
-    if (cnt <= 0) {
+    const int cnt_raw = exp_tok_cnt[u];
+    if (cnt_raw <= 0) {
         return;
     }
+    const int cnt = (cnt_raw < PRISM_VERIFY_MAX_M) ? cnt_raw : PRISM_VERIFY_MAX_M;
     const int ex = unique_exp[u];
 
     constexpr int NT        = 256;
@@ -500,8 +501,9 @@ prism_verify_moe_gu_kernel(const float   * __restrict__ cb,
     constexpr int K_GRP     = K / 4;   // 576
     constexpr int N_SB      = K / 128; // 18
     constexpr int HI_STRIDE = IS_12B ? (K_GRP / 2) : (K_GRP / 4);
+    constexpr int T_CHUNK   = 8;
 
-    __shared__ uint2 s_cb[N_CW]; // 4 KiB (10b) or 16 KiB (12b)
+    __shared__ uint2 s_cb[N_CW]; // 4 KiB (10b) or 16 KiB (12b) -- exact 16 KiB for 4 CTAs/WGP!
     const float4 * cb4 = reinterpret_cast<const float4 *>(cb);
     for (int i = threadIdx.x; i < N_CW; i += NT) {
         const float4 v = cb4[i];
@@ -515,90 +517,94 @@ prism_verify_moe_gu_kernel(const float   * __restrict__ cb,
     const int lane   = threadIdx.x & 31;
     const int r_base = (blockIdx.y * WPB + warp) * R_PER_WARP;
 
-    int toks[PRISM_VERIFY_MAX_M];
-#pragma unroll
-    for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-        toks[t] = (t < cnt) ? exp_tok_list[u * 8 + t] : 0;
-    }
-
 #pragma unroll 1
-    for (int rr = 0; rr < R_PER_WARP; ++rr) {
-        const int r = r_base + rr;
-        if (r >= N_FF_EXP) {
-            break;
-        }
-        const size_t row_g = (size_t) ex * N_GATE_UP_EXP + (size_t) r;
-        const size_t row_u = row_g + (size_t) N_FF_EXP;
-
-        const __half  * sc_g = scales + row_g * N_SB;
-        const __half  * sc_u = scales + row_u * N_SB;
-        const uint8_t * l_g  = lo8    + row_g * K_GRP;
-        const uint8_t * l_u  = lo8    + row_u * K_GRP;
-        const uint8_t * h_g  = hi     + row_g * HI_STRIDE;
-        const uint8_t * h_u  = hi     + row_u * HI_STRIDE;
-
-        float acc_g[PRISM_VERIFY_MAX_M];
-        float acc_u[PRISM_VERIFY_MAX_M];
+    for (int t0 = 0; t0 < cnt; t0 += T_CHUNK) {
+        const int tc = (cnt - t0 < T_CHUNK) ? (cnt - t0) : T_CHUNK;
+        int toks[T_CHUNK];
 #pragma unroll
-        for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-            acc_g[t] = 0.0f;
-            acc_u[t] = 0.0f;
+        for (int t = 0; t < T_CHUNK; ++t) {
+            toks[t] = (t < tc) ? exp_tok_list[u * PRISM_VERIFY_MAX_M + t0 + t] : 0;
         }
 
 #pragma unroll 1
-        for (int sb = 0; sb < N_SB; ++sb) {
-            const int g = sb * 32 + lane;
-            const uint32_t lo_g = (uint32_t) l_g[g];
-            const uint32_t lo_u = (uint32_t) l_u[g];
-            uint32_t idx_g, sgn_g, idx_u, sgn_u;
+        for (int rr = 0; rr < R_PER_WARP; ++rr) {
+            const int r = r_base + rr;
+            if (r >= N_FF_EXP) {
+                break;
+            }
+            const size_t row_g = (size_t) ex * N_GATE_UP_EXP + (size_t) r;
+            const size_t row_u = row_g + (size_t) N_FF_EXP;
 
-            if constexpr (IS_12B) {
-                const uint32_t hb_g = (uint32_t) h_g[g >> 1];
-                const uint32_t hb_u = (uint32_t) h_u[g >> 1];
-                const uint32_t sh   = (g & 1) << 2;
-                const uint32_t h4_g = (hb_g >> sh) & 15u;
-                const uint32_t h4_u = (hb_u >> sh) & 15u;
-                idx_g = lo_g | ((h4_g & 7u) << 8);
-                sgn_g = (h4_g & 8u) << 28;
-                idx_u = lo_u | ((h4_u & 7u) << 8);
-                sgn_u = (h4_u & 8u) << 28;
-            } else {
-                const uint32_t hb_g = (uint32_t) h_g[g >> 2];
-                const uint32_t hb_u = (uint32_t) h_u[g >> 2];
-                const uint32_t sh   = (g & 3) << 1;
-                const uint32_t h2_g = (hb_g >> sh) & 3u;
-                const uint32_t h2_u = (hb_u >> sh) & 3u;
-                idx_g = lo_g | ((h2_g & 1u) << 8);
-                sgn_g = (h2_g & 2u) << 30;
-                idx_u = lo_u | ((h2_u & 1u) << 8);
-                sgn_u = (h2_u & 2u) << 30;
+            const __half  * sc_g = scales + row_g * N_SB;
+            const __half  * sc_u = scales + row_u * N_SB;
+            const uint8_t * l_g  = lo8    + row_g * K_GRP;
+            const uint8_t * l_u  = lo8    + row_u * K_GRP;
+            const uint8_t * h_g  = hi     + row_g * HI_STRIDE;
+            const uint8_t * h_u  = hi     + row_u * HI_STRIDE;
+
+            float acc_g[T_CHUNK];
+            float acc_u[T_CHUNK];
+#pragma unroll
+            for (int t = 0; t < T_CHUNK; ++t) {
+                acc_g[t] = 0.0f;
+                acc_u[t] = 0.0f;
             }
 
-            const uint2 cw_g = s_cb[idx_g];
-            const uint2 cw_u = s_cb[idx_u];
-            const float sg_f = __half2float(sc_g[sb]);
-            const float su_f = __half2float(sc_u[sb]);
+#pragma unroll 1
+            for (int sb = 0; sb < N_SB; ++sb) {
+                const int g = sb * 32 + lane;
+                const uint32_t lo_g = (uint32_t) l_g[g];
+                const uint32_t lo_u = (uint32_t) l_u[g];
+                uint32_t idx_g, sgn_g, idx_u, sgn_u;
+
+                if constexpr (IS_12B) {
+                    const uint32_t hb_g = (uint32_t) h_g[g >> 1];
+                    const uint32_t hb_u = (uint32_t) h_u[g >> 1];
+                    const uint32_t sh   = (g & 1) << 2;
+                    const uint32_t h4_g = (hb_g >> sh) & 15u;
+                    const uint32_t h4_u = (hb_u >> sh) & 15u;
+                    idx_g = lo_g | ((h4_g & 7u) << 8);
+                    sgn_g = (h4_g & 8u) << 28;
+                    idx_u = lo_u | ((h4_u & 7u) << 8);
+                    sgn_u = (h4_u & 8u) << 28;
+                } else {
+                    const uint32_t hb_g = (uint32_t) h_g[g >> 2];
+                    const uint32_t hb_u = (uint32_t) h_u[g >> 2];
+                    const uint32_t sh   = (g & 3) << 1;
+                    const uint32_t h2_g = (hb_g >> sh) & 3u;
+                    const uint32_t h2_u = (hb_u >> sh) & 3u;
+                    idx_g = lo_g | ((h2_g & 1u) << 8);
+                    sgn_g = (h2_g & 2u) << 30;
+                    idx_u = lo_u | ((h2_u & 1u) << 8);
+                    sgn_u = (h2_u & 2u) << 30;
+                }
+
+                const uint2 cw_g = s_cb[idx_g];
+                const uint2 cw_u = s_cb[idx_u];
+                const float sg_f = __half2float(sc_g[sb]);
+                const float su_f = __half2float(sc_u[sb]);
 
 #pragma unroll
-            for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-                if (t >= cnt) break;
-                const float4 xv = reinterpret_cast<const float4 *>(x_rot + (size_t) toks[t] * K)[g];
-                const float dg  = __uint_as_float(__float_as_uint(dot4_h4_f4(cw_g, xv)) ^ sgn_g);
-                const float du  = __uint_as_float(__float_as_uint(dot4_h4_f4(cw_u, xv)) ^ sgn_u);
-                acc_g[t] = fmaf(sg_f, dg, acc_g[t]);
-                acc_u[t] = fmaf(su_f, du, acc_u[t]);
+                for (int t = 0; t < T_CHUNK; ++t) {
+                    if (t >= tc) break;
+                    const float4 xv = reinterpret_cast<const float4 *>(x_rot + (size_t) toks[t] * K)[g];
+                    const float dg  = __uint_as_float(__float_as_uint(dot4_h4_f4(cw_g, xv)) ^ sgn_g);
+                    const float du  = __uint_as_float(__float_as_uint(dot4_h4_f4(cw_u, xv)) ^ sgn_u);
+                    acc_g[t] = fmaf(sg_f, dg, acc_g[t]);
+                    acc_u[t] = fmaf(su_f, du, acc_u[t]);
+                }
             }
-        }
 
 #pragma unroll
-        for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-            if (t >= cnt) break;
-            const float rg = warp32_reduce_sum(acc_g[t]);
-            const float ru = warp32_reduce_sum(acc_u[t]);
-            if (lane == 0) {
-                const int tok  = toks[t];
-                const int slot = exp_tok_slot[u * 8 + tok];
-                act[(size_t) (tok * TOP_K + slot) * N_FF_EXP + r] = prism_situ_scalar(rg, ru);
+            for (int t = 0; t < T_CHUNK; ++t) {
+                if (t >= tc) break;
+                const float rg = warp32_reduce_sum(acc_g[t]);
+                const float ru = warp32_reduce_sum(acc_u[t]);
+                if (lane == 0) {
+                    const int tok  = toks[t];
+                    const int slot = exp_tok_slot[u * PRISM_VERIFY_MAX_M + tok];
+                    act[(size_t) (tok * TOP_K + slot) * N_FF_EXP + r] = prism_situ_scalar(rg, ru);
+                }
             }
         }
     }
@@ -622,10 +628,11 @@ prism_verify_moe_dn_kernel(const float   * __restrict__ cb,
     if (u >= *d_num_unique) {
         return;
     }
-    const int cnt = exp_tok_cnt[u];
-    if (cnt <= 0) {
+    const int cnt_raw = exp_tok_cnt[u];
+    if (cnt_raw <= 0) {
         return;
     }
+    const int cnt = (cnt_raw < PRISM_VERIFY_MAX_M) ? cnt_raw : PRISM_VERIFY_MAX_M;
     const int ex = unique_exp[u];
 
     constexpr int NT        = 256;
@@ -635,8 +642,9 @@ prism_verify_moe_dn_kernel(const float   * __restrict__ cb,
     constexpr int K_GRP     = K / 4;   // 288
     constexpr int N_SB      = K / 128; // 9
     constexpr int HI_STRIDE = IS_12B ? (K_GRP / 2) : (K_GRP / 4);
+    constexpr int T_CHUNK   = 8;
 
-    __shared__ uint2 s_cb[N_CW]; // 4 KiB (10b) or 16 KiB (12b)
+    __shared__ uint2 s_cb[N_CW]; // 4 KiB (10b) or 16 KiB (12b) -- exact 16 KiB for 4 CTAs/WGP!
     const float4 * cb4 = reinterpret_cast<const float4 *>(cb);
     for (int i = threadIdx.x; i < N_CW; i += NT) {
         const float4 v = cb4[i];
@@ -650,70 +658,74 @@ prism_verify_moe_dn_kernel(const float   * __restrict__ cb,
     const int lane   = threadIdx.x & 31;
     const int r_base = (blockIdx.y * WPB + warp) * R_PER_WARP;
 
-    int toks[PRISM_VERIFY_MAX_M];
-    int slots[PRISM_VERIFY_MAX_M];
-#pragma unroll
-    for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-        const int tok = (t < cnt) ? exp_tok_list[u * 8 + t] : 0;
-        toks[t]  = tok;
-        slots[t] = (t < cnt) ? exp_tok_slot[u * 8 + tok] : 0;
-    }
-
 #pragma unroll 1
-    for (int rr = 0; rr < R_PER_WARP; ++rr) {
-        const int r = r_base + rr;
-        if (r >= N_EMBD) {
-            break;
-        }
-        const size_t row     = (size_t) ex * N_EMBD + (size_t) r;
-        const __half  * sc_r = scales + row * N_SB;
-        const uint8_t * l_r  = lo8    + row * K_GRP;
-        const uint8_t * h_r  = hi     + row * HI_STRIDE;
-
-        float acc[PRISM_VERIFY_MAX_M];
+    for (int t0 = 0; t0 < cnt; t0 += T_CHUNK) {
+        const int tc = (cnt - t0 < T_CHUNK) ? (cnt - t0) : T_CHUNK;
+        int toks[T_CHUNK];
+        int slots[T_CHUNK];
 #pragma unroll
-        for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-            acc[t] = 0.0f;
+        for (int t = 0; t < T_CHUNK; ++t) {
+            const int tok = (t < tc) ? exp_tok_list[u * PRISM_VERIFY_MAX_M + t0 + t] : 0;
+            toks[t]  = tok;
+            slots[t] = (t < tc) ? exp_tok_slot[u * PRISM_VERIFY_MAX_M + tok] : 0;
         }
 
 #pragma unroll 1
-        for (int sb = 0; sb < N_SB; ++sb) {
-            const int g = sb * 32 + lane;
-            const uint32_t lo = (uint32_t) l_r[g];
-            uint32_t idx, sgn;
-            if constexpr (IS_12B) {
-                const uint32_t hb = (uint32_t) h_r[g >> 1];
-                const uint32_t h4 = (hb >> ((g & 1) << 2)) & 15u;
-                idx = lo | ((h4 & 7u) << 8);
-                sgn = (h4 & 8u) << 28;
-            } else {
-                const uint32_t hb = (uint32_t) h_r[g >> 2];
-                const uint32_t h2 = (hb >> ((g & 3) << 1)) & 3u;
-                idx = lo | ((h2 & 1u) << 8);
-                sgn = (h2 & 2u) << 30;
+        for (int rr = 0; rr < R_PER_WARP; ++rr) {
+            const int r = r_base + rr;
+            if (r >= N_EMBD) {
+                break;
             }
-            const uint2 cw = s_cb[idx];
-            const float sf = __half2float(sc_r[sb]);
+            const size_t row     = (size_t) ex * N_EMBD + (size_t) r;
+            const __half  * sc_r = scales + row * N_SB;
+            const uint8_t * l_r  = lo8    + row * K_GRP;
+            const uint8_t * h_r  = hi     + row * HI_STRIDE;
+
+            float acc[T_CHUNK];
+#pragma unroll
+            for (int t = 0; t < T_CHUNK; ++t) {
+                acc[t] = 0.0f;
+            }
+
+#pragma unroll 1
+            for (int sb = 0; sb < N_SB; ++sb) {
+                const int g = sb * 32 + lane;
+                const uint32_t lo = (uint32_t) l_r[g];
+                uint32_t idx, sgn;
+                if constexpr (IS_12B) {
+                    const uint32_t hb = (uint32_t) h_r[g >> 1];
+                    const uint32_t h4 = (hb >> ((g & 1) << 2)) & 15u;
+                    idx = lo | ((h4 & 7u) << 8);
+                    sgn = (h4 & 8u) << 28;
+                } else {
+                    const uint32_t hb = (uint32_t) h_r[g >> 2];
+                    const uint32_t h2 = (hb >> ((g & 3) << 1)) & 3u;
+                    idx = lo | ((h2 & 1u) << 8);
+                    sgn = (h2 & 2u) << 30;
+                }
+                const uint2 cw = s_cb[idx];
+                const float sf = __half2float(sc_r[sb]);
 
 #pragma unroll
-            for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-                if (t >= cnt) break;
-                const float4 av = reinterpret_cast<const float4 *>(
-                    act_rot + (size_t) (toks[t] * TOP_K + slots[t]) * K)[g];
-                const float d = __uint_as_float(__float_as_uint(dot4_h4_f4(cw, av)) ^ sgn);
-                acc[t] = fmaf(sf, d, acc[t]);
+                for (int t = 0; t < T_CHUNK; ++t) {
+                    if (t >= tc) break;
+                    const float4 av = reinterpret_cast<const float4 *>(
+                        act_rot + (size_t) (toks[t] * TOP_K + slots[t]) * K)[g];
+                    const float d = __uint_as_float(__float_as_uint(dot4_h4_f4(cw, av)) ^ sgn);
+                    acc[t] = fmaf(sf, d, acc[t]);
+                }
             }
-        }
 
 #pragma unroll
-        for (int t = 0; t < PRISM_VERIFY_MAX_M; ++t) {
-            if (t >= cnt) break;
-            const float rd = warp32_reduce_sum(acc[t]);
-            if (lane == 0) {
-                const int tok   = toks[t];
-                const int slot  = slots[t];
-                const float w_k = exp_tok_w[u * 8 + tok];
-                buf_slot[(size_t) (tok * TOP_K + slot) * N_EMBD + r] = rd * w_k;
+            for (int t = 0; t < T_CHUNK; ++t) {
+                if (t >= tc) break;
+                const float rd = warp32_reduce_sum(acc[t]);
+                if (lane == 0) {
+                    const int tok   = toks[t];
+                    const int slot  = slots[t];
+                    const float w_k = exp_tok_w[u * PRISM_VERIFY_MAX_M + tok];
+                    buf_slot[(size_t) (tok * TOP_K + slot) * N_EMBD + r] = rd * w_k;
+                }
             }
         }
     }
@@ -1460,13 +1472,14 @@ void launch_verify_moe_prism_vq4(const PrismVQ4Matrix & gate_up,
     // 2. Deduplicated unique-expert Gate+Up + SITU -> act[(tok*TOP_K + slot) * N_FF_EXP]
     constexpr int NT_V  = 256;
     constexpr int R_V   = 4;
+    const int max_u = (m * TOP_K < PRISM_VG_MAXU) ? (m * TOP_K) : PRISM_VG_MAXU;
     const int gy_gu = (N_FF_EXP + (NT_V / 32) * R_V - 1) / ((NT_V / 32) * R_V);
     if (gate_up.is_12b) {
-        prism_verify_moe_gu_kernel<true, R_V><<<dim3(PRISM_VG_MAXU, gy_gu), NT_V, 0, stream>>>(
+        prism_verify_moe_gu_kernel<true, R_V><<<dim3(max_u, gy_gu), NT_V, 0, stream>>>(
             gate_up.d_cb, gate_up.d_scales, gate_up.d_lo8, gate_up.d_hi,
             state->d_x_rot, unique_exp, exp_tok_slot, exp_tok_cnt, exp_tok_list, d_num_unique, act);
     } else {
-        prism_verify_moe_gu_kernel<false, R_V><<<dim3(PRISM_VG_MAXU, gy_gu), NT_V, 0, stream>>>(
+        prism_verify_moe_gu_kernel<false, R_V><<<dim3(max_u, gy_gu), NT_V, 0, stream>>>(
             gate_up.d_cb, gate_up.d_scales, gate_up.d_lo8, gate_up.d_hi,
             state->d_x_rot, unique_exp, exp_tok_slot, exp_tok_cnt, exp_tok_list, d_num_unique, act);
     }
@@ -1478,11 +1491,11 @@ void launch_verify_moe_prism_vq4(const PrismVQ4Matrix & gate_up,
     // 4. Deduplicated unique-expert Down -> buf_slot[(tok*TOP_K + slot) * N_EMBD]
     const int gy_dn = (N_EMBD + (NT_V / 32) * R_V - 1) / ((NT_V / 32) * R_V);
     if (down.is_12b) {
-        prism_verify_moe_dn_kernel<true, R_V><<<dim3(PRISM_VG_MAXU, gy_dn), NT_V, 0, stream>>>(
+        prism_verify_moe_dn_kernel<true, R_V><<<dim3(max_u, gy_dn), NT_V, 0, stream>>>(
             down.d_cb, down.d_scales, down.d_lo8, down.d_hi,
             act, unique_exp, exp_tok_slot, exp_tok_w, exp_tok_cnt, exp_tok_list, d_num_unique, buf_slot);
     } else {
-        prism_verify_moe_dn_kernel<false, R_V><<<dim3(PRISM_VG_MAXU, gy_dn), NT_V, 0, stream>>>(
+        prism_verify_moe_dn_kernel<false, R_V><<<dim3(max_u, gy_dn), NT_V, 0, stream>>>(
             down.d_cb, down.d_scales, down.d_lo8, down.d_hi,
             act, unique_exp, exp_tok_slot, exp_tok_w, exp_tok_cnt, exp_tok_list, d_num_unique, buf_slot);
     }

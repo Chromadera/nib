@@ -128,7 +128,7 @@ static __global__ void mtp_rebuild_hist_kernel(
     const int s = blockIdx.x;
     float * hs = hist_ptrs[s];
     const float * saved = bak + (size_t)s * N_SCONV_CHANNELS * N_CONV_HIST;
-    const float * rw = raw + (size_t)s * 8 * N_SCONV_CHANNELS; // MAX_VERIFY_TOKENS = 8
+    const float * rw = raw + (size_t)s * MTP_MAX_VERIFY_ROWS * N_SCONV_CHANNELS;
     for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < N_SCONV_CHANNELS; c += gridDim.y * blockDim.x) {
         #pragma unroll
         for (int i = 0; i < N_CONV_HIST; ++i) {
@@ -145,10 +145,43 @@ void launch_mtp_rebuild_hist(float * const * hist_ptrs, const float * bak, const
     if (hist_ptrs == nullptr || bak == nullptr || raw == nullptr) {
         return;
     }
-    if (commit < 1 || commit > 8) {
+    if (commit < 1 || commit > MTP_MAX_VERIFY_ROWS) {
         return;
     }
     mtp_rebuild_hist_kernel<<<dim3(N_LAYER_SLOTS, 16), 256, 0, stream>>>(hist_ptrs, bak, raw, commit);
+}
+
+static __global__ void mtp_rebuild_hist_offset_kernel(
+        float * const * __restrict__ hist_ptrs,
+        const float   * __restrict__ bak,
+        const float   * __restrict__ raw,
+        int                          row_offset,
+        int                          commit) {
+    const int s = blockIdx.x;
+    float * hs = hist_ptrs[s];
+    const float * saved = bak + (size_t)s * N_SCONV_CHANNELS * N_CONV_HIST;
+    const float * rw = raw + ((size_t)s * MTP_MAX_VERIFY_ROWS + (size_t)row_offset) * N_SCONV_CHANNELS;
+    for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < N_SCONV_CHANNELS; c += gridDim.y * blockDim.x) {
+        #pragma unroll
+        for (int i = 0; i < N_CONV_HIST; ++i) {
+            const int j = commit - N_CONV_HIST + i;
+            const float v = (j < 0) ? saved[(size_t)c * N_CONV_HIST + (j + N_CONV_HIST)]
+                                    : rw[(size_t)j * N_SCONV_CHANNELS + c];
+            hs[(size_t)c * N_CONV_HIST + i] = v;
+        }
+    }
+}
+
+void launch_mtp_rebuild_hist_offset(float * const * hist_ptrs, const float * bak, const float * raw,
+                                    int row_offset, int commit, hipStream_t stream) {
+    if (hist_ptrs == nullptr || bak == nullptr || raw == nullptr) {
+        return;
+    }
+    if (row_offset < 0 || commit < 1 || row_offset + commit > MTP_MAX_VERIFY_ROWS) {
+        return;
+    }
+    mtp_rebuild_hist_offset_kernel<<<dim3(N_LAYER_SLOTS, 16), 256, 0, stream>>>(
+        hist_ptrs, bak, raw, row_offset, commit);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,7 +372,7 @@ void launch_mtp_verify_topk(const float * logits, int m, int vocab_size, float i
                             float * out_max_l, float * out_sum_exp, hipStream_t stream) {
     if (logits == nullptr || out_vals == nullptr || out_ids == nullptr ||
         out_max_l == nullptr || out_sum_exp == nullptr ||
-        m < 1 || m > 8 || vocab_size < MTP_VERIFY_TOPK) {
+        m < 1 || m > MTP_MAX_VERIFY_ROWS || vocab_size < MTP_VERIFY_TOPK) {
         return;
     }
     mtp_verify_topk_kernel<<<dim3((unsigned)m, 1, 1), dim3(256, 1, 1), 0, stream>>>(

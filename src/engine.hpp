@@ -13,8 +13,8 @@
 
 namespace inkling {
 
-// Step 8A: widest speculative verify call (anchor + 7 drafts).
-static constexpr int MAX_VERIFY_TOKENS = 8;
+// Step 8A/8F: widest speculative verify call (up to 16 tokens across 1..8 slots, e.g. 4x4=16).
+static constexpr int MAX_VERIFY_TOKENS = 16;
 
 // Effective Quest page cap for a context: every scored page needs metadata, so
 // max_pages = ceil(max_ctx / 64) clamped to SPARSE_MAX_PAGES.  This is the value
@@ -255,23 +255,48 @@ public:
     // chunk overwrites them.
     void set_tap_hook(std::function<void(const uint16_t *, const int32_t *, int, int)> hook);
     void clear_tap_hook();
+    // Multi-slot stream-ordered tap hook: (slot, d_taps_base, row_off, toks, n_tokens, pos_start).
+    // Passing d_taps_base + row_off (instead of shifting d_taps_base) preserves a single static
+    // drafter commit HIP graph with 0 recaptures across decode_batch and multi-slot verify.
+    void set_slot_tap_hook(std::function<void(int, const uint16_t *, int, const int32_t *, int, int)> hook);
+    void clear_slot_tap_hook();
+    // Batched multi-slot decode tap hook: (batch_size, slots, d_taps_base, token_ids, slot_pos_arr).
+    // Invoked ONCE per decode_batch() step so the drafter streams its commit weights once across
+    // all active slots instead of once per slot.
+    void set_batch_tap_hook(std::function<void(int, const int32_t *, const uint16_t *, const int32_t *, const int32_t *)> hook);
+    void clear_batch_tap_hook();
 
-    // Speculative verify of `m` (1..8) tokens at pos_start: saves the per-slot
-    // short-conv state, runs `m` exact single-token decode rows (same kernels as
-    // the non-MTP path, so each row's greedy argmax is bit-identical to a plain
-    // decode step), captures the 4 tap vectors per row and the raw pre-conv
-    // inputs needed by rollback, then computes the m softcapped argmaxes into
-    // target_ids().  cur_pos_ becomes pos_start + m.
+    // Speculative verify of `m` (1..MAX_VERIFY_TOKENS) tokens at pos_start: saves the per-slot
+    // short-conv state, runs exact decode rows, captures the 4 tap vectors per row and the raw
+    // pre-conv inputs needed by rollback, then computes the m softcapped argmaxes into target_ids().
     bool verify_step(const int32_t * tokens, int m, int pos_start);
+    bool verify_step_slot(int slot, const int32_t * tokens, int m, int pos_start);
 
     // Drops rows [commit, m): rebuilds every slot's short-conv history to the
     // state after `commit` rows, invalidates the rejected Global KV rows and
     // updates the Quest page metadata for exactly the committed tokens.
-    // cur_pos_ becomes pos_start + commit.
     void verify_rollback(int pos_start, int commit, int m);
+    void verify_rollback_slot(int slot, int pos_start, int commit, int m);
+
+    // Fused multi-slot speculative verify (n_active in 2..MAX_CONCURRENT_SLOTS,
+    // sum(ms[i]) <= MAX_VERIFY_TOKENS = 16, e.g. 4+4+4+4 = 16 across 4 slots):
+    // streams every QKV, MoE expert, Wo, and lm_head weight matrix ONCE across all
+    // active slots while keeping per-slot KV caches, Quest page metadata, and causal
+    // short-conv histories bit-exact. Captured graphs are slot-ID-independent on the
+    // default Quest sparse + FA v4 path.
+    bool verify_step_nslot(int n_active, const int * slots, const int32_t * const * toks,
+                           const int * ms, const int * pos);
+    void verify_rollback_nslot(int n_active, const int * slots, const int * pos,
+                               const int * commits, const int * ms);
+
+    bool verify_step_2slot(int c0, const int32_t * toks0, int m0, int pos0,
+                           int c1, const int32_t * toks1, int m1, int pos1);
+    void verify_rollback_2slot(int c0, int pos0, int commit0, int m0,
+                               int c1, int pos1, int commit1, int m1);
 
     // Debug: host copy of one slot's short-conv history (selftest gate B diagnostics).
     void debug_dump_hist(int slot, std::vector<float> & out);
+    void debug_dump_slot_hist(int stream_slot, int layer_slot, std::vector<float> & out);
 
     // Host copy of the first m verify rows' softcapped logits (selftest gate).
     void verify_logits_to_host(int m, std::vector<float> & out) const;
@@ -281,15 +306,17 @@ public:
     bool verify_topk_to_host(int m, float inv_t,
                              float * out_vals, int32_t * out_ids,
                              float * out_max_l, float * out_sum_exp) const;
-    // Issue #4: exact full-vocab GPU sampling of the first m (<= 8) softcapped
-    // logit rows in buf_logits_ (the m verify rows, or row 0 after a decode
-    // step).  Row r draws from p(x) ~ exp((l_x - max) / T) restricted to
-    // { x : p(x) >= min_p * p_max } \ { excl[r] } (excl[r] < 0: no exclusion)
-    // and reports Z and e_excl so the caller can form p(excl) = e_excl / Z.
-    // See launch_mtp_sample_full.  Only 8 ints + 32 floats cross the bus.
+    bool verify_topk_slice_to_host(int row_offset, int m, float inv_t,
+                                   float * out_vals, int32_t * out_ids,
+                                   float * out_max_l, float * out_sum_exp) const;
+    // Issue #4: exact full-vocab GPU sampling of `m` (<= MTP_SAMPLE_MAX_ROWS = 8) softcapped
+    // logit rows starting at `row_offset` in buf_logits_.
     bool sample_rows_full_to_host(int m, float inv_t, float min_p,
                                   const int32_t * excl, uint64_t seed,
                                   int32_t * out_tok, float * out_stats) const;
+    bool sample_rows_slice_full_to_host(int row_offset, int m, float inv_t, float min_p,
+                                        const int32_t * excl, uint64_t seed,
+                                        int32_t * out_tok, float * out_stats) const;
     // Heterogeneous batched decode variant: samples `n` (1..MAX_CONCURRENT_SLOTS)
     // selected rows in buf_logits_, each with its own (row_idx, inv_t, min_p, seed),
     // in a single GPU launch + sync.  Uses salt=0 so seeded output is batch-invariant.
@@ -302,6 +329,8 @@ public:
     const int32_t  * target_ids() const { return d_target_; }   // device [MAX_VERIFY_TOKENS]
     const int32_t  * host_target_ids() const { return h_target_pinned_; }
     bool mtp_io_enabled() const { return mtp_io_; }
+    int  verify_nslot_graph_captures() const { return verify_nslot_graph_captures_; }
+    size_t verify_nslot_graph_cache_size() const { return verify_nslot_graphs_.size(); }
 
 private:
     void alloc_state_and_scratch();
@@ -311,9 +340,11 @@ private:
     float *              slot_sconv_hist(int slot_id, int layer_slot) const;
     void record_forward_pass(int n_tokens, int pos_start, const StepMeta * d_meta, bool compute_all_logits, const float * d_raw_embeds = nullptr,
                              int row_slot = 0, bool skip_head = false);
-    // Step 8B: m-token batched verify (m in {2,4,8}); see verify_step.
-    void record_verify_pass(int m);
-    void capture_verify_graph(int idx, int m);
+    // Unified 1..N-slot batched speculative verify (slot-ID-independent on Quest + FA v4).
+    bool verify_slot_id_agnostic(int n_active, const int * ms) const;
+    bool verify_step_batched_impl(int n_active, const int * slots, const int32_t * const * toks,
+                                  const int * ms, const int * pos);
+    void record_verify_nslot_pass(int n_active, const int32_t * slots, const int * ms, int total_m, bool slot_id_agnostic);
     void record_layer(
         int slot, int ip,
         const float * cur_in, float * cur_out,
@@ -380,7 +411,7 @@ private:
     float * buf_moe_out_     = nullptr; // [MAX_UBATCH * N_EMBD]
     float * buf_fa_tmp_o_    = nullptr; // [max(64, 4*MAX_UBATCH) * N_HEAD * HEAD_DIM]
     float2 * buf_fa_tmp_m_   = nullptr; // [max(64, 4*MAX_UBATCH) * N_HEAD]
-    int32_t * buf_fa_done_   = nullptr; // [64] zeroed once; self-resetting atomic counter for decode FA combine
+    int32_t * buf_fa_done_   = nullptr; // [512] zeroed once; self-resetting atomic counter for decode/verify FA combine
     float * buf_logits_      = nullptr; // [MAX_UBATCH * VOCAB_UNPADDED]
 
     MoePrefillScratch moe_scratch_;
@@ -405,14 +436,14 @@ private:
     std::vector<void *> state_allocs_;
     size_t total_vram_bytes_ = 0;
 
-    // ---- Step 8B: batched verify scratch + static graphs ----
-    int         verify_m_    = 0;     // >0 while record_verify_pass records
-    int32_t   * d_verify_unique_ = nullptr;  // [64]
-    uint32_t  * d_verify_mask_   = nullptr;  // [64]
-    int32_t   * d_verify_slot_   = nullptr;  // [64 * 8]
-    float     * d_verify_w_      = nullptr;  // [64 * 8]
-    int32_t   * d_verify_cnt_    = nullptr;  // [64]  active tokens per unique expert
-    int32_t   * d_verify_list_   = nullptr;  // [64 * 8] token ids of each expert's actives
+    // ---- Step 8B: batched verify scratch + unified slot-ID-independent LRU graph cache ----
+    int         verify_m_    = 0;     // >0 while record_verify_nslot_pass records
+    int32_t   * d_verify_unique_ = nullptr;  // [VG_MOE_MAXU = 128]
+    uint32_t  * d_verify_mask_   = nullptr;  // [VG_MOE_MAXU]
+    int32_t   * d_verify_slot_   = nullptr;  // [VG_MOE_MAXU * VG_MOE_MAXT]
+    float     * d_verify_w_      = nullptr;  // [VG_MOE_MAXU * VG_MOE_MAXT]
+    int32_t   * d_verify_cnt_    = nullptr;  // [VG_MOE_MAXU]  active tokens per unique expert
+    int32_t   * d_verify_list_   = nullptr;  // [VG_MOE_MAXU * VG_MOE_MAXT] token ids of each expert's actives
     int32_t   * d_num_unique_    = nullptr;  // [1]
     float     * buf_moe_slot_    = nullptr;  // [MAX_VERIFY_TOKENS * TOP_K * N_EMBD]
     float     * buf_verify_act_  = nullptr;  // [MAX_VERIFY_TOKENS * TOP_K * N_FF_EXP]
@@ -425,17 +456,16 @@ private:
     float     * buf_verify_mixed_ = nullptr; // [MAX_VERIFY_TOKENS][3][N_EMBD]
     float     * buf_verify_msg_   = nullptr; // [MAX_VERIFY_TOKENS][4][N_EMBD]
     float     * buf_verify_gate_  = nullptr; // [3][LOOP_GATE_RANK]
-    hipGraphExec_t verify_graph_exec_[MAX_VERIFY_TOKENS] = {}; // m = 1..8 (idx = m - 1)
-    bool           verify_graph_ready_[MAX_VERIFY_TOKENS] = {};
 
-    // ---- Step 8A: MTP tap capture / speculative verify state ----
+    // ---- Step 8A + Multi-Slot MTP tap capture / speculative verify state ----
     bool        mtp_io_      = false;
     bool        verify_mode_ = false; // while true record_layer dumps raw pre-conv inputs
     bool        graph_capturing_ = false;
     int         verify_row_  = 0;
     uint16_t  * d_taps_      = nullptr; // [MAX_UBATCH, 4, N_EMBD] bf16
     float     * d_verify_raw_ = nullptr; // [N_LAYER_SLOTS, MAX_VERIFY_TOKENS, N_SCONV_CHANNELS]
-    float     * d_hist_bak_  = nullptr; // [N_LAYER_SLOTS, N_SCONV_CHANNELS * N_CONV_HIST]
+    float     * d_hist_bak_  = nullptr; // alias of d_slot_hist_bak_[0]
+    float     * d_slot_hist_bak_[MAX_CONCURRENT_SLOTS] = {}; // [N_LAYER_SLOTS, N_SCONV_CHANNELS * N_CONV_HIST]
     StepMeta  * d_verify_meta_ = nullptr; // [MAX_VERIFY_TOKENS]
     StepMeta  * h_verify_meta_ = nullptr; // pinned [MAX_VERIFY_TOKENS]
     int32_t   * d_target_    = nullptr; // [MAX_VERIFY_TOKENS]
@@ -451,9 +481,25 @@ private:
     float     * d_sample_stats_     = nullptr; // [MAX_VERIFY_TOKENS * 4]
     int32_t   * h_sample_tok_       = nullptr; // pinned [MAX_VERIFY_TOKENS]
     float     * h_sample_stats_     = nullptr; // pinned [MAX_VERIFY_TOKENS * 4]
-    float    ** d_hist_ptrs_ = nullptr;  // [N_LAYER_SLOTS] device array of sconv hist pointers
+    float    ** d_hist_ptrs_ = nullptr;  // alias of d_slot_hist_ptrs_[0]
+    float    ** d_slot_hist_ptrs_[MAX_CONCURRENT_SLOTS] = {}; // [N_LAYER_SLOTS] sconv hist pointers per slot
+    // Static device indirection tables for slot-ID-independent multi-slot verify graphs:
+    KVCacheSlot       * d_slot_kv_table_          = nullptr; // [N_LAYER_SLOTS][MAX_CONCURRENT_SLOTS]
+    SparseGlobalPageMeta * d_slot_sparse_meta_table_ = nullptr; // [N_LAYER_SLOTS][MAX_CONCURRENT_SLOTS]
+    float            ** d_layer_hist_table_       = nullptr; // [N_LAYER_SLOTS][MAX_CONCURRENT_SLOTS]
+    VerifyNSlotRuntime * d_verify_rt_             = nullptr; // [1] device runtime descriptor
+    VerifyNSlotRuntime * h_verify_rt_             = nullptr; // [1] pinned host staging for 72B H2D
     bool        mtp_batched_head_ = true; // one m-row lm_head GEMV instead of m launches
     std::function<void(const uint16_t *, const int32_t *, int, int)> tap_hook_;
+    std::function<void(int, const uint16_t *, int, const int32_t *, int, int)> slot_tap_hook_;
+    std::function<void(int, const int32_t *, const uint16_t *, const int32_t *, const int32_t *)> batch_tap_hook_;
+
+    // Active multi-slot verify pass state (during record_verify_nslot_pass / record_layer)
+    bool        verify_nslot_active_   = false;
+    bool        verify_nslot_agnostic_ = false;
+    int         verify_nslot_n_        = 0;
+    int         verify_nslot_c_[MAX_CONCURRENT_SLOTS] = {};
+    int         verify_nslot_m_[MAX_CONCURRENT_SLOTS] = {};
 
     // ---- Multi-slot continuous batching state ----
     int32_t        slot_ctx_ = 0;
@@ -475,6 +521,11 @@ private:
     static constexpr size_t MAX_BATCH_GRAPHS = 64;
     uint64_t       batch_graph_lru_seq_ = 0;
     std::unordered_map<uint32_t, BatchGraphEntry> batch_graphs_;
+
+    static constexpr size_t MAX_VERIFY_NSLOT_GRAPHS = 128;
+    uint64_t       verify_nslot_lru_seq_ = 0;
+    uint64_t       verify_nslot_graph_captures_ = 0;
+    std::unordered_map<uint64_t, BatchGraphEntry> verify_nslot_graphs_;
 };
 
 } // namespace inkling

@@ -14,6 +14,7 @@ struct ServerConfig {
     int         port = 4444;
     std::string model_name = "inkling-2-mini";
     float       spec_threshold = 0.8f;
+    bool        spec_threshold_explicit = false;
     bool        mtp_enabled = false;
     bool        vision_enabled = false;
     std::string kv_type_name = "q8_0";
