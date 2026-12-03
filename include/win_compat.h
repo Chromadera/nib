@@ -24,6 +24,7 @@
 #include <malloc.h>
 #include <sys/stat.h>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <string>
 
@@ -75,20 +76,22 @@ inline int nib_open(const char * path, int flags) {
 }
 inline int nib_close(int fd) { return _close(fd); }
 inline ssize_t nib_read(int fd, void * buf, size_t n) {
+    // _read takes unsigned int; call sites loop on short reads.
+    if (n > (size_t)INT_MAX) n = (size_t)INT_MAX;
     return (ssize_t)_read(fd, buf, (unsigned)n);
 }
 
 inline int setenv(const char * name, const char * value, int overwrite) {
     if (!overwrite && std::getenv(name) != nullptr) return 0;
-    std::string kv(name);
-    kv += '=';
-    kv += value;
-    return _putenv(kv.c_str()) == 0 ? 0 : -1;
+    return _putenv_s(name, value) == 0 ? 0 : -1;
 }
 
 // Pairs with _aligned_free on Windows (no plain-free guarantee, unlike
 // POSIX posix_memalign). Free sites switch together: free_aligned64().
 inline int posix_memalign(void ** out, size_t align, size_t size) {
+    if (out == nullptr) return EINVAL;
+    // POSIX contract: alignment must be a power-of-2 multiple of sizeof(void*).
+    if (align < sizeof(void *) || (align & (align - 1)) != 0) return EINVAL;
     *out = _aligned_malloc(size ? size : 1, align);
     return *out ? 0 : ENOMEM;
 }

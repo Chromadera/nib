@@ -238,11 +238,24 @@ static void * df2_alloc(std::vector<void *> & allocs, size_t bytes, size_t & tot
     return p;
 }
 
+// Windows _stat64 fails with ENOENT on a trailing separator; strip them while
+// keeping roots ("/" and drive roots like "C:\") intact.
+static std::string strip_trailing_separators(const std::string & path) {
+    size_t end = path.size();
+    while (end > 0 && (path[end - 1] == '/' || path[end - 1] == '\\')) --end;
+    if (end == path.size()) return path;
+    if (end == 0) return path.substr(0, 1);
+    std::string trimmed = path.substr(0, end);
+    if (trimmed.size() == 2 && trimmed[1] == ':') trimmed.push_back(path[end]);
+    return trimmed;
+}
+
 static std::string resolve_safetensors_path(const std::string & path) {
+    const std::string dir = strip_trailing_separators(path);
     nib_stat_t st;
-    if (nib_stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-        std::string cand = path;
-        if (!cand.empty() && cand.back() != '/') cand.push_back('/');
+    if (!dir.empty() && nib_stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        std::string cand = dir;
+        if (!cand.empty() && cand.back() != '/' && cand.back() != '\\') cand.push_back('/');
         cand += "model.safetensors";
         return cand;
     }

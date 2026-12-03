@@ -183,7 +183,7 @@ Full breakdown (including MRCR per-bin heatmap, `nexusraven_api_eval`, `docvqa`,
 ### Windows (native, ROCm 10.x)
 
 Windows is supported natively (no WSL2 needed). Requirements:
-- CMake ≥ 3.21 + Ninja, and a Windows x64 clang toolchain with the MSVC ABI (Windows SDK + MSVC CRT installed)
+- CMake ≥ 3.21 + Ninja, and a Windows x64 clang toolchain with the MSVC ABI and GNU driver frontend (Windows SDK + MSVC CRT installed); pass the SDK's clang++ as the host compiler with `-DCMAKE_CXX_COMPILER=<ROCM_PATH>\lib\llvm\bin\clang++.exe` - configure rejects `cl.exe` / `clang-cl` (MSVC frontend) because the build uses GNU driver flags (`-O3 -march=native`, `-fuse-ld=lld --hip-link`)
 - ROCm 10.x for Windows ships as pip wheels or a tarball - there is no system installer. Point `ROCM_PATH` (or `HIP_PATH`) at the tree root: a pip/venv install exposes the toolchain at `<venv>\Lib\site-packages\_rocm_sdk_devel` (`<root>/lib/llvm/bin/clang++.exe`), a tarball extracts to any directory with the same layout, and legacy HIP SDK 7.x installs (`<root>/bin/hipcc.exe`) are also detected
 
 ```powershell
@@ -193,7 +193,7 @@ pip install cmake ninja intel-openmp
 pip install "rocm[libraries,devel,device-gfx1100]" --index-url https://stable.repo.amd.com/rocm/whl-next/
 rocm-sdk init
 $env:ROCM_PATH = "C:\rocm-venv\Lib\site-packages\_rocm_sdk_devel"
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGPU_TARGET=gfx1100
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGPU_TARGET=gfx1100 -DCMAKE_CXX_COMPILER="$env:ROCM_PATH\lib\llvm\bin\clang++.exe"
 cmake --build build -j
 .\build\nib.exe --version
 ```

@@ -4,6 +4,12 @@ project(nib VERSION 0.5.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if(WIN32)
+    # HIP objects pin the release CRT (-D_DLL -D_MT --dependent-lib=msvcrt);
+    # match it on the host side so Debug builds do not hit failifmismatch.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+endif()
+
 # Windows: ROCm via the HIP SDK / rocm-sdk wheel tree (env ROCM_PATH or
 # HIP_PATH, or an explicit -DROCM_PATH). The HIP compiler is the SDK's
 # clang++ with the AMD offload frontend - hipcc(.bat) is only a wrapper
@@ -14,6 +20,8 @@ if(WIN32)
     if(_NIB_ROCM_DEFAULT STREQUAL "")
         set(_NIB_ROCM_DEFAULT "$ENV{HIP_PATH}")
     endif()
+    # Normalize separators and strip trailing slashes ("C:\rocm\" -> "C:/rocm").
+    file(TO_CMAKE_PATH "${_NIB_ROCM_DEFAULT}" _NIB_ROCM_DEFAULT)
     set(ROCM_PATH "${_NIB_ROCM_DEFAULT}" CACHE PATH
         "ROCm installation path (HIP SDK or rocm-sdk wheel devel tree)")
     if(ROCM_PATH STREQUAL "")
@@ -39,6 +47,21 @@ if(WIN32)
             "lib/llvm/bin/clang++.exe (rocm-sdk wheels) or bin/clang++.exe / "
             "bin/hipcc.* (HIP SDK install)")
     endif()
+    # The GNU driver flags below (-O3 -march=native, -fuse-ld=lld --hip-link)
+    # require a clang host compiler with the GNU frontend; Ninja in a VS
+    # Developer PowerShell otherwise selects cl.exe / clang-cl (MSVC frontend).
+    # The HIP objects are MSVC-ABI (MSVC-mangled, msvcrt-pinned), so MinGW
+    # gcc/clang (GNU frontend, GNU ABI) is rejected at configure, not at link.
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
+       NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC" OR
+       NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        message(FATAL_ERROR
+            "Windows builds need a clang host compiler with the GNU driver "
+            "frontend targeting the MSVC ABI (found ${CMAKE_CXX_COMPILER_ID} / "
+            "\"${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}\" frontend / "
+            "\"${CMAKE_CXX_SIMULATE_ID}\" ABI); pass "
+            "-DCMAKE_CXX_COMPILER=\"${HIP_COMPILER}\"")
+    endif()
     set(_NIB_DEVICE_LIB_FLAGS "")
     foreach(_bc "${ROCM_PATH}/lib/llvm/amdgcn/bitcode" "${ROCM_PATH}/amdgcn/bitcode")
         if(EXISTS "${_bc}/ocml.bc")
@@ -48,9 +71,11 @@ if(WIN32)
     endforeach()
     # compiler-rt builtins (fp16 <-> fp32/f64 conversion helpers used by the
     # HIP host stubs); CMake's -nostdlib link skips the implicit default and
-    # llama.cpp-family builds link this .lib explicitly.
+    # llama.cpp-family builds link this .lib explicitly. Wheel layout first,
+    # legacy HIP SDK layout second.
     file(GLOB _NIB_CLANG_RT_BUILTINS
-        "${ROCM_PATH}/lib/llvm/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+        "${ROCM_PATH}/lib/llvm/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib"
+        "${ROCM_PATH}/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
     if(NOT _NIB_CLANG_RT_BUILTINS)
         message(FATAL_ERROR "clang_rt.builtins-x86_64.lib not found under \"${ROCM_PATH}\"")
     endif()

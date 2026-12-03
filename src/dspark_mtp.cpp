@@ -390,7 +390,8 @@ bool DSparkDrafter::init(const std::string & mtp_path, const ModelWeights & w, i
             std::vector<uint32_t> ranks;
             {
                 std::vector<std::string> candidates;
-                const size_t slash = mtp_path.find_last_of('/');
+                // Windows paths use backslashes; mtp_dir must derive from either.
+                const size_t slash = mtp_path.find_last_of("/\\");
                 const std::string mtp_dir = (slash == std::string::npos) ? std::string() : mtp_path.substr(0, slash + 1);
                 candidates.push_back(mtp_dir + "draft_shortlist.bin");
                 candidates.push_back("models/draft_shortlist.bin");
