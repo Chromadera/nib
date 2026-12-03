@@ -1,0 +1,28 @@
+=== Nib RDNA3/RDNA4 Kernel Verification Suite ===
+Device: AMD Radeon RX 7900 XT | arch=gfx1100 | family=RDNA3 | MPs=42 | wave=32 | VRAM=19.98 GiB
+[PASS] 0. Sparse select modes (register <= 8192 pages, re-read <= 16384, cap 16384 pages / 1048576 tokens, threads 256)
+[PASS] 1. Raw Wave32 WMMA + pack_p_frag: C max_abs=3.26e-07 cos=1.000000 | O max_abs=6.78e-07 cos=1.000000
+[PASS] 2. Dense SoA-Q8 WMMA & QKV3 (M=73): max_abs=0.0097 cos=0.9999999 qkv3_diff=0.00e+00
+[PASS] 3. Grouped MoE WMMA Prefill (M=19): NVFP4 cos=0.9999999 max_abs=0.0040 | Q8 cos=0.9999998 max_abs=2.3957
+[PASS] 4. Core WMMA (ctrl + router, M=37): ctrl cos=1.0000000 max_abs=0.0011 | router top8=99.3% w_abs=0.0052
+[PASS] 5. FA Prefill WMMA (Global Q8_0, M=73): max_abs=0.0001 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q8_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (Global Q4_1, M=73): max_abs=0.0001 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q4_1, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (Global Q4_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 5. FA Prefill WMMA (SWA    Q4_0, M=73): max_abs=0.0000 cos=1.0000000
+[PASS] 6. Sparse Global Quest+FA WMMA (Q8_MM, n_kv=4169): sel=ok max_abs=0.0000 cos=0.9999999
+[PASS] 6b. Sparse Global Decode Select v1/v2/mrows/v3/v4 (Q8_MM, n_kv=4169 > 2304): v2_abs=1.91e-06 mr_abs=1.91e-06 v3_cos=1.0000000 v4_cos=1.0000000
+[PASS] 6. Sparse Global Quest+FA WMMA (Q4_MM, n_kv=4169): sel=ok max_abs=0.0000 cos=0.9999999
+[PASS] 6b. Sparse Global Decode Select v1/v2/mrows/v3/v4 (Q4_MM, n_kv=4169 > 2304): v2_abs=1.91e-06 mr_abs=1.91e-06 v3_cos=1.0000000 v4_cos=1.0000000
+[PASS] 7. Vision WMMA (patch_embed + FA d=64): pe cos=1.0000000 max_abs=0.0012 | fa cos=1.0000000 max_abs=0.0000
+[PASS] 8. Cross-WG Coherence Stress (32 WGs x 200 rounds): errors=0
+[PASS] 9. Cooperative Co-Residency & Chunk Parity (nrows=1..8, 42 MPs): nans=0 max_abs=0 id_err=0 (bit-exact, no deadlock)
+[SKIP] 10-11. RDNA4 FP8 WMMA suites (built without gfx1200/gfx1201)
+=================================================
+ALL 10 RDNA KERNEL SUITES PASSED (gfx1100 / RDNA3)
+
+real	0m2.410s
+user	0m2.253s
+sys	0m0.113s
+exit=0
