@@ -16,7 +16,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
-#include <sys/stat.h>
+#include "win_compat.h"
 #include <vector>
 
 using namespace inkling;
@@ -149,7 +149,7 @@ static void print_usage(const char * argv0) {
         "                               replace all 24L GGUF MoE experts with a PRISM v3 VQ4+LDLQ overlay\n"
         "                               (env INKLING_PRISM_OVERLAY; CLI wins; dense weights/tokenizer come from -m)\n"
         "  --prism-vram-experts <0..128>\n"
-        "                               number of PRISM experts resident in GPU VRAM (default 128 = 100% GPU;\n"
+        "                               number of PRISM experts resident in GPU VRAM (default 128 = 100%% GPU;\n"
         "                               <128 enables zero-repack hybrid GPU + AVX-512/AVX2 CPU offload;\n"
         "                               env INKLING_PRISM_VRAM_EXPERTS; CLI wins)\n",
         NIB_VERSION, NIB_GPU_TARGET, argv0);
@@ -176,8 +176,8 @@ constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
 constexpr double kMiB = 1024.0 * 1024.0;
 
 static size_t file_size_or_zero(const std::string & p) {
-    struct stat st;
-    if (p.empty() || ::stat(p.c_str(), &st) != 0 || st.st_size <= 0) return 0;
+    nib_stat_t st;
+    if (p.empty() || nib_stat(p.c_str(), &st) != 0 || st.st_size <= 0) return 0;
     return (size_t)st.st_size;
 }
 

@@ -4,8 +4,87 @@ project(nib VERSION 0.5.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation path")
-set(HIP_COMPILER "${ROCM_PATH}/bin/hipcc" CACHE FILEPATH "HIP compiler")
+if(WIN32)
+    # HIP objects pin the release CRT (-D_DLL -D_MT --dependent-lib=msvcrt);
+    # match it on the host side so Debug builds do not hit failifmismatch.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+endif()
+
+# Windows: ROCm via the HIP SDK / rocm-sdk wheel tree (env ROCM_PATH or
+# HIP_PATH, or an explicit -DROCM_PATH). The HIP compiler is the SDK's
+# clang++ with the AMD offload frontend - hipcc(.bat) is only a wrapper
+# around it. Device bitcode is passed explicitly: the clang driver heuristic
+# does not find it under the wheel/SDK layout on Windows.
+if(WIN32)
+    set(_NIB_ROCM_DEFAULT "$ENV{ROCM_PATH}")
+    if(_NIB_ROCM_DEFAULT STREQUAL "")
+        set(_NIB_ROCM_DEFAULT "$ENV{HIP_PATH}")
+    endif()
+    # Normalize separators and strip trailing slashes ("C:\rocm\" -> "C:/rocm").
+    file(TO_CMAKE_PATH "${_NIB_ROCM_DEFAULT}" _NIB_ROCM_DEFAULT)
+    set(ROCM_PATH "${_NIB_ROCM_DEFAULT}" CACHE PATH
+        "ROCm installation path (HIP SDK or rocm-sdk wheel devel tree)")
+    if(ROCM_PATH STREQUAL "")
+        message(FATAL_ERROR
+            "ROCM_PATH is empty on Windows: pass -DROCM_PATH=... or set the "
+            "ROCM_PATH / HIP_PATH environment variables")
+    endif()
+    set(HIP_COMPILER "${ROCM_PATH}/lib/llvm/bin/clang++.exe" CACHE FILEPATH "HIP compiler")
+    if(NOT EXISTS "${HIP_COMPILER}")
+        foreach(_cand
+            "${ROCM_PATH}/bin/clang++.exe"
+            "${ROCM_PATH}/bin/hipcc.exe"
+            "${ROCM_PATH}/bin/hipcc.bat")
+            if(EXISTS "${_cand}")
+                set(HIP_COMPILER "${_cand}" CACHE FILEPATH "HIP compiler" FORCE)
+                break()
+            endif()
+        endforeach()
+    endif()
+    if(NOT EXISTS "${HIP_COMPILER}")
+        message(FATAL_ERROR
+            "HIP compiler not found under \"${ROCM_PATH}\": expected "
+            "lib/llvm/bin/clang++.exe (rocm-sdk wheels) or bin/clang++.exe / "
+            "bin/hipcc.* (HIP SDK install)")
+    endif()
+    # The GNU driver flags below (-O3 -march=native, -fuse-ld=lld --hip-link)
+    # require a clang host compiler with the GNU frontend; Ninja in a VS
+    # Developer PowerShell otherwise selects cl.exe / clang-cl (MSVC frontend).
+    # The HIP objects are MSVC-ABI (MSVC-mangled, msvcrt-pinned), so MinGW
+    # gcc/clang (GNU frontend, GNU ABI) is rejected at configure, not at link.
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR
+       NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC" OR
+       NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        message(FATAL_ERROR
+            "Windows builds need a clang host compiler with the GNU driver "
+            "frontend targeting the MSVC ABI (found ${CMAKE_CXX_COMPILER_ID} / "
+            "\"${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}\" frontend / "
+            "\"${CMAKE_CXX_SIMULATE_ID}\" ABI); pass "
+            "-DCMAKE_CXX_COMPILER=\"${HIP_COMPILER}\"")
+    endif()
+    set(_NIB_DEVICE_LIB_FLAGS "")
+    foreach(_bc "${ROCM_PATH}/lib/llvm/amdgcn/bitcode" "${ROCM_PATH}/amdgcn/bitcode")
+        if(EXISTS "${_bc}/ocml.bc")
+            list(APPEND _NIB_DEVICE_LIB_FLAGS "--rocm-device-lib-path=${_bc}")
+            break()
+        endif()
+    endforeach()
+    # compiler-rt builtins (fp16 <-> fp32/f64 conversion helpers used by the
+    # HIP host stubs); CMake's -nostdlib link skips the implicit default and
+    # llama.cpp-family builds link this .lib explicitly. Wheel layout first,
+    # legacy HIP SDK layout second.
+    file(GLOB _NIB_CLANG_RT_BUILTINS
+        "${ROCM_PATH}/lib/llvm/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib"
+        "${ROCM_PATH}/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+    if(NOT _NIB_CLANG_RT_BUILTINS)
+        message(FATAL_ERROR "clang_rt.builtins-x86_64.lib not found under \"${ROCM_PATH}\"")
+    endif()
+    list(GET _NIB_CLANG_RT_BUILTINS 0 _NIB_CLANG_RT_BUILTINS)
+else()
+    set(ROCM_PATH "/opt/rocm" CACHE PATH "ROCm installation path")
+    set(HIP_COMPILER "${ROCM_PATH}/bin/hipcc" CACHE FILEPATH "HIP compiler")
+    set(_NIB_DEVICE_LIB_FLAGS "")
+endif()
 set(GPU_TARGET "gfx1100" CACHE STRING "AMD RDNA3/RDNA4 GPU target(s), semicolon-separated (gfx1100-gfx1103, gfx1200, gfx1201)")
 
 set(_NIB_SUPPORTED_TARGETS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1200 gfx1201)
@@ -59,16 +138,41 @@ if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
 endif()
 
 function(add_hip_object target_name hip_src)
-    set(obj_file "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.o")
-    add_custom_command(
-        OUTPUT "${obj_file}"
-        COMMAND "${HIP_COMPILER}"
+    if(WIN32)
+        set(_nib_obj_ext ".obj")
+    else()
+        set(_nib_obj_ext ".o")
+    endif()
+    set(obj_file "${CMAKE_CURRENT_BINARY_DIR}/${target_name}${_nib_obj_ext}")
+    if(WIN32)
+        # clang++ directly with -x hip (hipcc on Windows is only a wrapper);
+        # -fPIC is meaningless on Windows and -isystem covers the HIP headers
+        # that hipcc would add implicitly on Linux.
+        set(_nib_hip_flags
+            -x hip
+            ${_NIB_DEVICE_LIB_FLAGS}
+            ${_NIB_OFFLOAD_FLAGS}
+            -O3
+            -std=c++17
+            # dynamic CRT, matching CMake's own host objects (failifmismatch)
+            -D_DLL -D_MT -Xclang --dependent-lib=msvcrt
+            -D_CRT_SECURE_NO_WARNINGS
+            -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
+            -D__HIP_PLATFORM_AMD__
+            -isystem "${ROCM_PATH}/include")
+    else()
+        set(_nib_hip_flags
             -O3
             -fPIC
             ${_NIB_OFFLOAD_FLAGS}
             -std=c++17
             -Wall -Wextra -Wno-unused-parameter -Wno-unused-function
-            -D__HIP_PLATFORM_AMD__
+            -D__HIP_PLATFORM_AMD__)
+    endif()
+    add_custom_command(
+        OUTPUT "${obj_file}"
+        COMMAND "${HIP_COMPILER}"
+            ${_nib_hip_flags}
             -I"${CMAKE_CURRENT_SOURCE_DIR}/include"
             -I"${CMAKE_CURRENT_SOURCE_DIR}/src"
             -c "${CMAKE_CURRENT_SOURCE_DIR}/${hip_src}"
@@ -203,20 +307,34 @@ target_compile_definitions(nib PRIVATE
     NIB_GIT_SHA="${NIB_GIT_SHA}"
     NIB_GPU_TARGET="${NIB_GPU_TARGET_STR}"
 )
+if(WIN32)
+    target_compile_definitions(nib PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 find_package(OpenMP)
 
 target_compile_options(nib PRIVATE -O3 -march=native -Wall -Wextra -Wno-unused-parameter)
 
 target_link_directories(nib PRIVATE "${ROCM_PATH}/lib")
-target_link_libraries(nib PRIVATE amdhip64 pthread dl)
+if(WIN32)
+    # --hip-link + per-target offload flags bundle the device code embedded in
+    # the .obj files into the final fatbin (mirrors llama.cpp's Windows HIP
+    # link line); -fuse-ld=lld: lld-link.exe ships next to clang++ in the
+    # ROCm wheels.
+    target_link_options(nib PRIVATE -fuse-ld=lld --hip-link ${_NIB_OFFLOAD_FLAGS})
+    target_link_libraries(nib PRIVATE amdhip64 ws2_32 "${_NIB_CLANG_RT_BUILTINS}")
+else()
+    target_link_libraries(nib PRIVATE amdhip64 pthread dl)
+endif()
 if(OpenMP_CXX_FOUND)
     target_link_libraries(nib PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
-set_target_properties(nib PROPERTIES
-    BUILD_RPATH "${ROCM_PATH}/lib"
-    INSTALL_RPATH "${ROCM_PATH}/lib"
-)
+if(NOT WIN32)
+    set_target_properties(nib PROPERTIES
+        BUILD_RPATH "${ROCM_PATH}/lib"
+        INSTALL_RPATH "${ROCM_PATH}/lib"
+    )
+endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna_kernels.hip")
     # tests/test_rdna4_fp8.hip (RDNA4 FP8 suites 10-11) is included by test_rdna_kernels.hip.
@@ -236,14 +354,24 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rdna_kernels.hip")
     target_include_directories(nib_kernel_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${ROCM_PATH}/include")
     target_compile_definitions(nib_kernel_test PRIVATE __HIP_PLATFORM_AMD__)
+    if(WIN32)
+        target_compile_definitions(nib_kernel_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
     target_link_directories(nib_kernel_test PRIVATE "${ROCM_PATH}/lib")
     target_compile_options(nib_kernel_test PRIVATE -O3 -march=native)
-    target_link_libraries(nib_kernel_test PRIVATE amdhip64 pthread dl)
+    if(WIN32)
+        target_link_options(nib_kernel_test PRIVATE -fuse-ld=lld --hip-link ${_NIB_OFFLOAD_FLAGS})
+        target_link_libraries(nib_kernel_test PRIVATE amdhip64 ws2_32 "${_NIB_CLANG_RT_BUILTINS}")
+    else()
+        target_link_libraries(nib_kernel_test PRIVATE amdhip64 pthread dl)
+    endif()
     if(OpenMP_CXX_FOUND)
         target_link_libraries(nib_kernel_test PRIVATE OpenMP::OpenMP_CXX)
     endif()
-    set_target_properties(nib_kernel_test PROPERTIES
-        BUILD_RPATH "${ROCM_PATH}/lib"
-        INSTALL_RPATH "${ROCM_PATH}/lib"
-    )
+    if(NOT WIN32)
+        set_target_properties(nib_kernel_test PROPERTIES
+            BUILD_RPATH "${ROCM_PATH}/lib"
+            INSTALL_RPATH "${ROCM_PATH}/lib"
+        )
+    endif()
 endif()

@@ -1,3 +1,14 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
+
 #include "server.hpp"
 #include "server_ui.hpp"
 #include "nib_logo.hpp"
@@ -5,6 +16,7 @@
 
 #include <hip/hip_runtime.h>
 
+#ifndef _WIN32
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -12,11 +24,13 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -37,6 +51,89 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+// ---------------------------------------------------------------------------
+// Windows socket shims: POSIX-named overloads in front of Winsock, so the
+// server keeps Linux fd semantics (int handles, -1 = invalid, fd >= 0 checks).
+// SOCKET values fit in int; socket()/accept() map INVALID_SOCKET to -1.
+// ---------------------------------------------------------------------------
+
+// Locked: server fds are int everywhere; socket()/accept() reject handles that
+// do not fit, so a truncated cast can never alias to a negative fd.
+inline bool nib_fd_fits(int64_t v) { return v >= 0 && v <= (int64_t)INT_MAX; }
+
+inline void nib_wsainit() {
+    static const bool ok = [] { WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) == 0; }();
+    (void)ok;
+}
+#if !defined(_SSIZE_T_DEFINED) && !defined(ssize_t)
+typedef long long ssize_t;
+#define _SSIZE_T_DEFINED
+#endif
+inline tm * localtime_r(const time_t * t, tm * out) {
+    return ::localtime_s(out, t) == 0 ? out : nullptr;
+}
+inline int nib_socket(int domain, int type, int protocol) {
+    nib_wsainit();
+    SOCKET s = ::socket(domain, type, protocol);
+    if (s == INVALID_SOCKET || !nib_fd_fits((int64_t)s)) {
+        if (s != INVALID_SOCKET) ::closesocket(s);
+        return -1;
+    }
+    return (int)s;
+}
+inline int accept(int fd, sockaddr * addr, socklen_t * len) {
+    SOCKET s = ::accept((SOCKET)fd, addr, len);
+    if (s == INVALID_SOCKET || !nib_fd_fits((int64_t)s)) {
+        if (s != INVALID_SOCKET) ::closesocket(s);
+        return -1;
+    }
+    return (int)s;
+}
+inline int bind(int fd, const sockaddr * addr, size_t namelen) {
+    return ::bind((SOCKET)fd, addr, (int)namelen);
+}
+inline int listen(int fd, int backlog) { return ::listen((SOCKET)fd, backlog); }
+inline ssize_t send(int fd, const char * buf, size_t len, int flags) {
+    // Winsock takes int lengths; send_all loops on short sends, so clamp.
+    if (len > (size_t)INT_MAX) len = (size_t)INT_MAX;
+    int n = ::send((SOCKET)fd, buf, (int)len, flags);
+    return (n < 0) ? -1 : (ssize_t)n;
+}
+inline ssize_t recv(int fd, char * buf, int len, int flags) {
+    int n = ::recv((SOCKET)fd, buf, len, flags);
+    return (n < 0) ? -1 : (ssize_t)n;
+}
+inline int setsockopt(int fd, int level, int optname, const void * optval, size_t optlen) {
+    return ::setsockopt((SOCKET)fd, level, optname, (const char *)optval, (int)optlen);
+}
+inline int shutdown(int fd, int how) { return ::shutdown((SOCKET)fd, how); }
+inline int close(int fd) { return ::closesocket((SOCKET)fd); }
+inline int poll(struct pollfd * fds, unsigned long nfds, int timeout) {
+    return WSAPoll(fds, (ULONG)nfds, timeout);
+}
+// std::perror reports CRT errno, which Winsock errors never set.
+inline void nib_perror(const char * msg) {
+    std::fprintf(stderr, "%s: WSA error %d\n", msg, WSAGetLastError());
+}
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 // no SIGPIPE on Windows - send() cannot raise one
+#endif
+#ifndef MSG_DONTWAIT
+#define MSG_DONTWAIT 0 // caller polls for readability first (client_disconnected)
+#endif
+#ifndef SHUT_RDWR
+#define SHUT_RDWR SD_BOTH
+#endif
+#else // POSIX: nib_socket is the only shim the server needs; the POSIX
+      // accept/send/recv family already returns -1 on failure.
+inline int nib_socket(int domain, int type, int protocol) {
+    int s = ::socket(domain, type, protocol);
+    return (s < 0) ? -1 : s;
+}
+inline void nib_perror(const char * msg) { std::perror(msg); }
+#endif // _WIN32
 
 namespace inkling {
 namespace {
@@ -413,14 +510,23 @@ static bool send_all(int fd, const std::string & s) {
 static bool client_disconnected(int fd) {
     struct pollfd pfd {};
     pfd.fd = fd;
-    pfd.events = POLLIN | POLLHUP | POLLERR;
+    pfd.events = POLLIN; // POLLHUP/POLLERR are revents-only; WSAPoll rejects them in events
     int r = ::poll(&pfd, 1, 0);
     if (r <= 0) return false;
     if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) return true;
     if (pfd.revents & POLLIN) {
+#ifdef _WIN32
+        // MSG_DONTWAIT is 0 on Windows, so a peek could block; FIONREAD tells
+        // "readable with 0 bytes pending" (= orderly close), and a pending
+        // reset surfaces as an ioctlsocket failure (WSAECONNRESET and friends).
+        u_long avail = 0;
+        if (ioctlsocket((SOCKET)fd, FIONREAD, &avail) != 0) return true;
+        return avail == 0;
+#else
         char ch = 0;
         ssize_t n = ::recv(fd, &ch, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (n == 0) return true;
+        return n == 0;
+#endif
     }
     return false;
 }
@@ -4904,6 +5010,14 @@ private:
 
 } // namespace
 
+#if defined(_WIN32)
+static BOOL WINAPI console_ctrl_handler(DWORD type) {
+    (void)type;
+    handle_sig(0);
+    return TRUE;
+}
+#endif
+
 int run_http_server(
     InklingEngine & eng,
     const BpeTokenizer & bpe,
@@ -4911,6 +5025,11 @@ int run_http_server(
     VisionEncoder * vision,
     const ServerConfig & cfg)
 {
+#if defined(_WIN32)
+    // No SIGPIPE/sigaction on Windows: console Ctrl-C / Ctrl-Break / close
+    // land in the handler, which stops the accept loop via the same atomics.
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+#else
     ::signal(SIGPIPE, SIG_IGN);
     {
         struct sigaction sa {};
@@ -4920,6 +5039,7 @@ int run_http_server(
         ::sigaction(SIGINT, &sa, nullptr);
         ::sigaction(SIGTERM, &sa, nullptr);
     }
+#endif
     g_stop_server.store(false);
 
     InklingServer srv(eng, bpe, drafter, vision, cfg);
@@ -4928,14 +5048,20 @@ int run_http_server(
     srv.warmup();
     srv.start_scheduler();
 
-    int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    int lfd = nib_socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) {
-        std::perror("[serve] socket");
+        nib_perror("[serve] socket");
         srv.stop_scheduler();
         return 1;
     }
     int opt = 1;
+#ifdef _WIN32
+    // SO_REUSEADDR lets two processes bind the same port on Windows;
+    // SO_EXCLUSIVEADDRUSE reserves it against hijackers instead.
+    (void)::setsockopt(lfd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, &opt, sizeof(opt));
+#else
     (void)::setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
 
     sockaddr_in addr {};
     addr.sin_family = AF_INET;
@@ -4944,13 +5070,13 @@ int run_http_server(
         addr.sin_addr.s_addr = INADDR_ANY;
     }
     if (::bind(lfd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
-        std::perror("[serve] bind");
+        nib_perror("[serve] bind");
         ::close(lfd);
         srv.stop_scheduler();
         return 1;
     }
     if (::listen(lfd, 64) != 0) {
-        std::perror("[serve] listen");
+        nib_perror("[serve] listen");
         ::close(lfd);
         srv.stop_scheduler();
         return 1;
