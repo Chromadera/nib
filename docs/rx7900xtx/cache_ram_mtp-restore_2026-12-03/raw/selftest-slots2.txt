@@ -1,0 +1,65 @@
+[nib] GPU: AMD Radeon RX 7900 XTX (gfx1100, RDNA3, 48 MPs, wave32, 23.98 GiB VRAM)
+[step7i] occupancy blocks/WGP (wgp=48): wo_b=2 wo_c=2 wo_c_h2=3 mix_rms_qkv=4 a_qkv=4 a_v3=4
+[step7j] occupancy blocks/CU: qkv_384=7
+[verify] Q8_0  token_embd             max abs err = 0.000000
+[verify] NVFP4 blk.0.ffn_gate_up_exps  max abs err = 0.000000
+[gguf] loaded /models/Inkling-2-Mini-NVFP4-Mixed.gguf in 1.621 s
+[gguf] total VRAM: 17542839968 bytes (16730.2 MiB)
+[InklingEngine] Ready! max_ctx=4096 slots=2 slot_ctx=2048 ubatch=512 swa_cap=1536 kv=q8_0 sparse_pages=0 total_vram=16.99 GiB (weights=16.34 GiB, kv+scratch=0.65 GiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 316 kernel nodes!
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=111 next_dec=111 | max_diff=0.13542 | cos_sim=0.9999787
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=66.6 (dof=70, gate 141.0), |Z/Z_ref-1|=4.92e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2477 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=71.9 (dof=73, gate 145.5), |Z/Z_ref-1|=4.92e-08, |p(excl)-ref|=1.22e-08, p(argmax)=0.2477 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS
+[selftest] slot snapshot: contiguous pinned D2H of 88.8 MiB: 6.53 ms (14.3 GB/s)
+[selftest] slot snapshot: 1322+640 tok, snapshot 122.9 MiB in 26.4 ms, prompt-end ring 88.8 MiB in 25.2 ms pageable / 12.0 ms pinned [packed transfers]
+[SELFTEST] Slot snapshot full      -> s0 (1962 tok, restore 173.5 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot rewind    -> s0 (1322 tok, restore 482.2 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot at-prompt -> s0 (1322 tok, restore 172.3 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot increment -> s0 (1962 tok, restore 868.4 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[selftest] slot snapshot: incremental save of 640 new rows into s0 snapshot: 22.2 ms
+[SELFTEST] Slot snapshot full      -> s1 (1962 tok, restore 174.6 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot rewind    -> s1 (1322 tok, restore 484.4 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot at-prompt -> s1 (1322 tok, restore 172.9 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot increment -> s1 (1962 tok, restore 862.9 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[selftest] slot snapshot: incremental save of 640 new rows into s1 snapshot: 20.8 ms
+[InklingEngine] MTP I/O enabled (2 slots): taps=9.0 MiB verify_raw=19.5 MiB hist_bak=7.3 MiB
+[dspark] captured 3 static solo draft HIP graphs (slot-agnostic)
+[dspark] drafter ready: layers=3 inter=9216 ctx=4096 slots=2 short_K=32834 vocab=200058 vram=708 MiB
+[dspark] gemv differential (m=8 rows vs engine 1-row GEMV): max |d| = 9.53674e-07
+[dspark] shortlist head differential vs lm_head: max |d| = 2.38419e-07 (row 10608, id 51878, short_K=32834)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 320 kernel nodes!
+[InklingEngine] Captured static verify_nslot(n=1, total_m=2, agnostic=0, key=0x81) HIP Graph: 641 nodes (cached 1/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=4, agnostic=0, key=0x83) HIP Graph: 681 nodes (cached 2/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=8, agnostic=0, key=0x87) HIP Graph: 761 nodes (cached 3/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=16, agnostic=0, key=0x8f) HIP Graph: 969 nodes (cached 4/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=5, agnostic=0, key=0x84) HIP Graph: 713 nodes (cached 5/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=3, agnostic=0, key=0x82) HIP Graph: 649 nodes (cached 6/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=7, agnostic=0, key=0x86) HIP Graph: 753 nodes (cached 7/128)
+[selftest] draft anchor sensitivity (100 vs 101): max |d(logit)| = 9.40257
+[selftest] draft context sensitivity (populated vs reset): max |d(logit)| = 0
+[selftest] tok_norm rms=0.9021  output_norm rms=5.5911
+[selftest] A: verify(m) vs sequential decode (argmax + bit-exact logits)
+  [ok]   m=2: 2 rows bit-identical to sequential decode
+  [ok]   m=4: 4 rows bit-identical to sequential decode
+  [ok]   m=8: 8 rows bit-identical to sequential decode
+  [ok]   m=16: 16 rows bit-identical to sequential decode
+[selftest] B: verify_rollback(commit) vs decode (bit-exact next-step logits)
+  [ok]   m=2: rollback exact for commit = 1..2
+  [ok]   m=4: rollback exact for commit = 1..4
+  [ok]   m=8: rollback exact for commit = 1..8
+  [ok]   m=16: rollback exact for commit = 1..16
+[selftest] C: 64-token greedy parity (non-MTP vs --mtp)
+  [ok]   all 64 tokens identical
+[mtp] 64 tokens in 548.87 ms = 116.60 tok/s | rounds=44 avg_accepted=0.45 tok/round=1.45 avg_m=2.30
+[mtp] per round: draft=1.15 ms verify=11.15 ms (8.58 ms/tok wall) | verify m: 44 calls
+[InklingEngine] Captured static verify_nslot(n=2, total_m=8, agnostic=0, key=0x8193) HIP Graph: 801 nodes (cached 8/128)
+[selftest] E: verify_step_2slot(4+4) & verify_rollback_2slot vs independent decode
+  [ok]   verify_step_2slot(4+4): all 8 rows bit-identical to independent decode
+  [ok]   verify_rollback_2slot: exact for all 16 (commit0, commit1) pairs
+[selftest] F: dspark draft_slot (non-zero slot) & draft_nslot vs independent draft_slot
+  [ok]   draft_slot(1) == draft_slot(0) on identical prompt: max |d(conf)| = 0
+  [ok]   dspark draft_nslot(2) slot isolation (identical prompts): bit-exact (max |d(conf)| = 0)
+  [FAIL] dspark draft_nslot(2) mismatch (perm=1 md_perm=0, wmma_match=12/14, max |d(conf)|=0.0236747)
+exit=3
