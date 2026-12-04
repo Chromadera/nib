@@ -90,6 +90,7 @@ contexts unless stated):
 - Sequential requests always take slot 0 (the solo fast path), so each new conversation evicts the
   previous one: that is the workload in which the host cache matters most.
 - A restored slot decodes without MTP for that turn (`mtp_used=false`), as with the existing checkpoint
-  rewind; the next request on that slot resyncs the drafter.
+  rewind; the next request on that slot resyncs the drafter. That is the behaviour of the code measured
+  here; `../cache_ram_mtp-restore_2026-12-04/` measures the commit that keeps MTP on restored turns.
 - Not run on this card: other GPUs, the RDNA4 kernel suites, the DFlash 2 drafter, the PRISM v3 and
   GSQ-RCO overlays, `--ubatch 1024`, `--fp8-prefill`.

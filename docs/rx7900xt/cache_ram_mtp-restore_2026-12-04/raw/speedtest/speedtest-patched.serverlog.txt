@@ -1,0 +1,57 @@
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.92 GiB free -> VRAM-aware defaults for unset flags
+[vram]   --cpu-embd not set, MTP + vision both loaded -> tok_embd in pinned host RAM (+469.3 MiB VRAM)
+[vram]   WARNING: explicit -c 196608 projects only ~911 MiB free VRAM (< 964 MiB target); risk of OOM / PCIe GTT spill
+[vram]   profile: -c 196608 | kv=q4_1 | cpu_embd=on | mtp=on | vision=on | projected free after load ~911 MiB (target >= 964 MiB, incl. worst-case ViT workspace)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=2 wo_c=2 wo_c_h2=3 mix_rms_qkv=4 a_qkv=4 a_v3=4
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded /models/Inkling-2-Mini-NVFP4-23.gguf in 1.677 s
+[gguf] total VRAM: 15521912480 bytes (14802.8 MiB)
+[gguf] tok_embd=CPU pinned (469.3 MiB saved; GPU-mapped host RAM, lm_head stays in VRAM)
+[InklingEngine] Ready! max_ctx=196608 slots=4 slot_ctx=49152 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=17.02 GiB (weights=14.46 GiB, kv+scratch=2.57 GiB)
+[InklingEngine] tok_embd=CPU pinned (469.3 MiB saved) | lm_head in VRAM
+[sparse] select slots: 16 (register) for 3072 page(s)
+[InklingEngine] kv+scratch estimate 2627.7 MiB vs actual 2627.7 MiB (diff +0.0 MiB)
+[dspark] captured 4 static solo draft HIP graphs (slot-agnostic)
+[dspark] drafter ready: layers=3 inter=9216 ctx=8192 slots=4 short_K=32834 vocab=200058 vram=789 MiB
+[InklingEngine] MTP I/O enabled (4 slots): taps=9.0 MiB verify_raw=19.5 MiB hist_bak=14.6 MiB
+[mtp] dspark drafter online (slots=4, threshold=0.80, ctx=8192, head=32834 rows, mtp=0.77 GiB, vram=17.83 GiB total)
+[vision] loaded /models/mmproj-Inkling-2-Mini-Q8_0.gguf in 112.5 ms | 23 layers, D=1024, H=16, patch=20, merge=2 | VRAM=329.9 MiB
+[serve] warming up HIP graphs & multi-slot batch kernels...
+[InklingEngine] Captured 1-shot static decode HIP Graph: 360 kernel nodes!
+[InklingEngine] Captured static verify_nslot(n=1, total_m=2, agnostic=1, key=0x11) HIP Graph: 649 nodes (cached 1/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=3, agnostic=1, key=0x12) HIP Graph: 673 nodes (cached 2/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=4, agnostic=1, key=0x13) HIP Graph: 697 nodes (cached 3/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=5, agnostic=1, key=0x14) HIP Graph: 721 nodes (cached 4/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=6, agnostic=1, key=0x15) HIP Graph: 721 nodes (cached 5/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=7, agnostic=1, key=0x16) HIP Graph: 769 nodes (cached 6/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=8, agnostic=1, key=0x17) HIP Graph: 793 nodes (cached 7/128)
+[InklingEngine] Captured static batch(B=2, key=0x12) HIP Graph: 665 kernel nodes (cached 1/64)
+[InklingEngine] Captured static verify_nslot(n=2, total_m=8, agnostic=1, key=0x233) HIP Graph: 857 nodes (cached 8/128)
+[InklingEngine] Captured static verify_nslot(n=4, total_m=16, agnostic=1, key=0x43333) HIP Graph: 1177 nodes (cached 9/128)
+[InklingEngine] Captured static batch(B=2, key=0x13) HIP Graph: 665 kernel nodes (cached 2/64)
+[nib] v0.5.1 listening on http://127.0.0.1:18445
+[nib] Web UI: http://127.0.0.1:18445/  |  OpenAI API: http://127.0.0.1:18445/v1/chat/completions
+[nib] Config: ctx=196608 slots=4(49152/slot, req_max=196608, elastic) kv=q4_1 sparse_pages=224 temp=1.00 top_p=1.00 top_k=0 min_p=0.00 mtp=ON vision=ON vram=18.16 GiB
+[nib] Device VRAM: 18.76 / 19.98 GiB used (1.23 GiB free; app=18.16 GiB: llm=17.06 + mtp=0.77 + vision=0.32)
+[nib] tok_embd=CPU pinned (469.3 MiB of VRAM saved; GPU-mapped host RAM)
+[serve] chat sync [s0] | prompt=17326 (cached=0, 5262 ms) | gen=350 in 4248 ms (82.4 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16600 (cached=0, 5099 ms) | gen=350 in 4238 ms (82.6 tok/s, MTP)
+[serve] chat sync [s0] | prompt=17126 (cached=0, 5279 ms) | gen=350 in 4234 ms (82.7 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16300 (cached=0, 5004 ms) | gen=309 in 3652 ms (84.6 tok/s, MTP)
+[serve] chat sync [s0] | prompt=15791 (cached=0, 4829 ms) | gen=350 in 4470 ms (78.3 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16171 (cached=0, 4971 ms) | gen=350 in 4353 ms (80.4 tok/s, MTP)
+[serve] chat sync [s0] | prompt=17703 (cached=17675, 155 ms) | gen=350 in 4136 ms (84.6 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16977 (cached=16949, 125 ms) | gen=350 in 4368 ms (80.1 tok/s, MTP)
+[serve] chat sync [s0] | prompt=17503 (cached=17475, 124 ms) | gen=350 in 4241 ms (82.5 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16636 (cached=16300, 199 ms) | gen=247 in 2732 ms (90.4 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16168 (cached=16140, 126 ms) | gen=350 in 4029 ms (86.9 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16548 (cached=16520, 120 ms) | gen=350 in 2956 ms (118.4 tok/s, MTP)
+[serve] chat sync [s0] | prompt=18080 (cached=18052, 118 ms) | gen=350 in 3920 ms (89.3 tok/s, MTP)
+[serve] chat sync [s0] | prompt=17354 (cached=17326, 120 ms) | gen=317 in 3024 ms (104.8 tok/s, MTP)
+[serve] chat sync [s0] | prompt=17880 (cached=17853, 117 ms) | gen=350 in 2606 ms (134.3 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16909 (cached=16883, 112 ms) | gen=248 in 1790 ms (138.6 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16545 (cached=16517, 109 ms) | gen=350 in 2689 ms (130.2 tok/s, MTP)
+[serve] chat sync [s0] | prompt=16925 (cached=16898, 109 ms) | gen=350 in 2239 ms (156.3 tok/s, MTP)
+
+[serve] shutdown complete.
