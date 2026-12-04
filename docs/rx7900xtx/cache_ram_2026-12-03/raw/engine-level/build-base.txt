@@ -1,0 +1,258 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 922B done
+#1 DONE 0.0s
+
+#2 resolve image config for docker-image://docker.io/docker/dockerfile:1
+#2 DONE 0.2s
+
+#3 docker-image://docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+#3 resolve docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183 done
+#3 CACHED
+
+#4 [internal] load metadata for ghcr.io/ggml-org/llama.cpp:server-rocm-2026-09-02
+#4 DONE 0.3s
+
+#5 [internal] load .dockerignore
+#5 transferring context: 65B done
+#5 DONE 0.0s
+
+#6 [1/7] FROM ghcr.io/ggml-org/llama.cpp:server-rocm-2026-09-02@sha256:6bc3362163648176d39e78896976eeea6f777bd0d245184fdad75aef7cbb9cb0
+#6 resolve ghcr.io/ggml-org/llama.cpp:server-rocm-2026-09-02@sha256:6bc3362163648176d39e78896976eeea6f777bd0d245184fdad75aef7cbb9cb0 done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 transferring context: 17.57MB 0.0s done
+#7 DONE 0.0s
+
+#8 [2/7] RUN apt-get update && apt-get install -y --no-install-recommends cmake build-essential git     && rm -rf /var/lib/apt/lists/*
+#8 CACHED
+
+#9 [3/7] COPY . /opt/nib/src
+#9 DONE 0.0s
+
+#10 [4/7] WORKDIR /opt/nib/src
+#10 DONE 0.0s
+
+#11 [5/7] RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DGPU_TARGET=gfx1100     && cmake --build build -j"$(nproc)"     && test -x build/nib
+#11 0.132 -- The CXX compiler identification is GNU 13.3.0
+#11 0.139 -- Detecting CXX compiler ABI info
+#11 0.177 -- Detecting CXX compiler ABI info - done
+#11 0.181 -- Check for working CXX compiler: /usr/bin/c++ - skipped
+#11 0.182 -- Detecting CXX compile features
+#11 0.182 -- Detecting CXX compile features - done
+#11 0.182 -- Nib GPU target(s): gfx1100
+#11 0.182 -- Nib RDNA4 FP8 WMMA prefill kernels: 0
+#11 0.266 -- Found OpenMP_CXX: -fopenmp (found version "4.5") 
+#11 0.266 -- Found OpenMP: TRUE (found version "4.5")  
+#11 0.267 -- Configuring done (0.2s)
+#11 0.270 -- Generating done (0.0s)
+#11 0.271 -- Build files have been written to: /opt/nib/src/build
+#11 0.290 [  2%] Compiling RDNA HIP kernel src/repack_soa.hip (gfx1100)
+#11 0.290 [  5%] Compiling RDNA HIP kernel src/kernels_core.hip (gfx1100)
+#11 0.290 [ 11%] Compiling RDNA HIP kernel src/kernels_gemv_soa.hip (gfx1100)
+#11 0.290 [ 11%] Compiling RDNA HIP kernel src/kernels_wmma_prefill.hip (gfx1100)
+#11 0.291 [ 19%] Compiling RDNA HIP kernel src/kernels_sparse_global.hip (gfx1100)
+#11 0.291 [ 19%] Compiling RDNA HIP kernel src/kernels_fa_decode_v2.hip (gfx1100)
+#11 0.291 [ 19%] Compiling RDNA HIP kernel src/kernels_fa_relbias.hip (gfx1100)
+#11 0.291 [ 22%] Compiling RDNA HIP kernel src/kernels_decode_fused.hip (gfx1100)
+#11 0.291 [ 25%] Compiling RDNA HIP kernel src/kernels_moe_v3.hip (gfx1100)
+#11 0.291 [ 30%] Compiling RDNA HIP kernel src/kernels_fa_decode_v4.hip (gfx1100)
+#11 0.291 [ 30%] Compiling RDNA HIP kernel src/kernels_vision.hip (gfx1100)
+#11 0.291 [ 33%] Compiling RDNA HIP kernel src/kernels_fa_decode_v3.hip (gfx1100)
+#11 0.292 [ 38%] Compiling RDNA HIP kernel src/repack_iq.hip (gfx1100)
+#11 0.292 [ 38%] Compiling RDNA HIP kernel src/kernels_moe_iq.hip (gfx1100)
+#11 0.292 [ 44%] Compiling RDNA HIP kernel src/kernels_verify_batch.hip (gfx1100)
+#11 0.292 [ 44%] Compiling RDNA HIP kernel src/kernels_mtp_verify.hip (gfx1100)
+#11 0.292 [ 47%] Compiling RDNA HIP kernel src/kernels_dspark_mtp.hip (gfx1100)
+#11 0.292 [ 52%] Compiling RDNA HIP kernel src/kernels_step7h_fused.hip (gfx1100)
+#11 0.292 [ 52%] Compiling RDNA HIP kernel src/kernels_step7i_fused.hip (gfx1100)
+#11 0.292 [ 55%] Compiling RDNA HIP kernel src/kernels_step7j_fdot2.hip (gfx1100)
+#11 0.293 [ 58%] Compiling RDNA HIP kernel src/kernels_dflash2_mtp.hip (gfx1100)
+#11 0.293 [ 61%] Compiling RDNA HIP kernel src/kernels_prism_vq4.hip (gfx1100)
+#11 11.24 [ 61%] Built target nib_hip_objs
+#11 11.24 [ 63%] Compiling RDNA HIP kernel tests/test_rdna_kernels.hip (gfx1100)
+#11 11.25 [ 66%] Building CXX object CMakeFiles/nib.dir/src/gguf_loader.cpp.o
+#11 11.25 [ 69%] Building CXX object CMakeFiles/nib.dir/src/dflash2_mtp.cpp.o
+#11 11.25 [ 72%] Building CXX object CMakeFiles/nib.dir/src/main.cpp.o
+#11 11.25 [ 83%] Building CXX object CMakeFiles/nib.dir/src/vision_encoder.cpp.o
+#11 11.25 [ 86%] Building CXX object CMakeFiles/nib.dir/src/kernels_wmma_fp8_stub.cpp.o
+#11 11.25 [ 86%] Building CXX object CMakeFiles/nib.dir/src/prism_cpu_moe.cpp.o
+#11 11.25 [ 86%] Building CXX object CMakeFiles/nib.dir/src/dspark_mtp.cpp.o
+#11 11.25 [ 86%] Building CXX object CMakeFiles/nib.dir/src/server.cpp.o
+#11 11.25 [ 88%] Building CXX object CMakeFiles/nib.dir/src/engine.cpp.o
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp: In function ‘bool inkling::load_inkling_gguf(const std::string&, ModelWeights&, TokenizerData&, bool, bool)’:
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:827:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   827 |             const TensorInfo & te = require(tensors, "token_embd.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:827:44: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::__cxx11::basic_string<char>(((const char*)"token_embd.weight"), std::allocator<char>()))’
+#11 11.44   827 |             const TensorInfo & te = require(tensors, "token_embd.weight");
+#11 11.44       |                                     ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:844:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   844 |             const TensorInfo & ow = require(tensors, "output.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:844:44: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::__cxx11::basic_string<char>(((const char*)"output.weight"), std::allocator<char>()))’
+#11 11.44   844 |             const TensorInfo & ow = require(tensors, "output.weight");
+#11 11.44       |                                     ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:870:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   870 |             const TensorInfo & tgu_probe = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.44       |                                ^~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:870:51: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_gate_up_exps.weight")))’
+#11 11.44   870 |             const TensorInfo & tgu_probe = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.44       |                                            ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:871:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   871 |             const TensorInfo & tdn_probe = require(tensors, p + "ffn_down_exps.weight");
+#11 11.44       |                                ^~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:871:51: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_down_exps.weight")))’
+#11 11.44   871 |             const TensorInfo & tdn_probe = require(tensors, p + "ffn_down_exps.weight");
+#11 11.44       |                                            ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:886:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   886 |             const TensorInfo & tq    = require(tensors, p + "attn_q.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:886:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_q.weight")))’
+#11 11.44   886 |             const TensorInfo & tq    = require(tensors, p + "attn_q.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:887:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   887 |             const TensorInfo & tg    = require(tensors, p + "attn_gate.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:887:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_gate.weight")))’
+#11 11.44   887 |             const TensorInfo & tg    = require(tensors, p + "attn_gate.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:888:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   888 |             const TensorInfo & trel  = require(tensors, p + "attn_rel.weight");
+#11 11.44       |                                ^~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:888:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_rel.weight")))’
+#11 11.44   888 |             const TensorInfo & trel  = require(tensors, p + "attn_rel.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:889:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   889 |             const TensorInfo & tsink = require(tensors, p + "attn_sink_proj.weight");
+#11 11.44       |                                ^~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:889:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_sink_proj.weight")))’
+#11 11.44   889 |             const TensorInfo & tsink = require(tensors, p + "attn_sink_proj.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:890:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   890 |             const TensorInfo & tk    = require(tensors, p + "attn_k.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:890:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_k.weight")))’
+#11 11.44   890 |             const TensorInfo & tk    = require(tensors, p + "attn_k.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:891:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   891 |             const TensorInfo & tv    = require(tensors, p + "attn_v.weight");
+#11 11.44       |                                ^~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:891:47: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_v.weight")))’
+#11 11.44   891 |             const TensorInfo & tv    = require(tensors, p + "attn_v.weight");
+#11 11.44       |                                        ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:935:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   935 |                 const TensorInfo & tkc = require(tensors, p + "attn_k_conv_proj.weight");
+#11 11.44       |                                    ^~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:935:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_k_conv_proj.weight")))’
+#11 11.44   935 |                 const TensorInfo & tkc = require(tensors, p + "attn_k_conv_proj.weight");
+#11 11.44       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:936:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   936 |                 const TensorInfo & tvc = require(tensors, p + "attn_v_conv_proj.weight");
+#11 11.44       |                                    ^~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:936:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_v_conv_proj.weight")))’
+#11 11.44   936 |                 const TensorInfo & tvc = require(tensors, p + "attn_v_conv_proj.weight");
+#11 11.44       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:963:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44   963 |                 const TensorInfo & two = require(tensors, p + "attn_output.weight");
+#11 11.44       |                                    ^~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:963:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"attn_output.weight")))’
+#11 11.44   963 |                 const TensorInfo & two = require(tensors, p + "attn_output.weight");
+#11 11.44       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1005:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44  1005 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.44       |                                    ^~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1005:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_gate_up_exps.weight")))’
+#11 11.44  1005 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.44       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1006:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44  1006 |                 const TensorInfo & tgu_s = require(tensors, p + "ffn_gate_up_exps.scale");
+#11 11.44       |                                    ^~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1006:51: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_gate_up_exps.scale")))’
+#11 11.44  1006 |                 const TensorInfo & tgu_s = require(tensors, p + "ffn_gate_up_exps.scale");
+#11 11.44       |                                            ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1007:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44  1007 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.44       |                                    ^~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1007:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_down_exps.weight")))’
+#11 11.44  1007 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.44       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1008:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.44  1008 |                 const TensorInfo & tdn_s = require(tensors, p + "ffn_down_exps.scale");
+#11 11.44       |                                    ^~~~~
+#11 11.44 /opt/nib/src/src/gguf_loader.cpp:1008:51: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_down_exps.scale")))’
+#11 11.44  1008 |                 const TensorInfo & tdn_s = require(tensors, p + "ffn_down_exps.scale");
+#11 11.44       |                                            ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1038:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1038 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.45       |                                    ^~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1038:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_gate_up_exps.weight")))’
+#11 11.45  1038 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.45       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1039:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1039 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.45       |                                    ^~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1039:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_down_exps.weight")))’
+#11 11.45  1039 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.45       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1053:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1053 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.45       |                                    ^~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1053:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_gate_up_exps.weight")))’
+#11 11.45  1053 |                 const TensorInfo & tgu = require(tensors, p + "ffn_gate_up_exps.weight");
+#11 11.45       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1054:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1054 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.45       |                                    ^~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1054:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::operator+(const __cxx11::basic_string<_CharT, _Traits, _Allocator>&, const _CharT*) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>](((const char*)"ffn_down_exps.weight")))’
+#11 11.45  1054 |                 const TensorInfo & tdn = require(tensors, p + "ffn_down_exps.weight");
+#11 11.45       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1118:32: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1118 |             const TensorInfo & te = require(tensors, "token_embd.weight");
+#11 11.45       |                                ^~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1118:44: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::__cxx11::basic_string<char>(((const char*)"token_embd.weight"), std::allocator<char>()))’
+#11 11.45  1118 |             const TensorInfo & te = require(tensors, "token_embd.weight");
+#11 11.45       |                                     ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1129:36: warning: possibly dangling reference to a temporary [-Wdangling-reference]
+#11 11.45  1129 |                 const TensorInfo & tgu = require(tensors, "blk.0.ffn_gate_up_exps.weight");
+#11 11.45       |                                    ^~~
+#11 11.45 /opt/nib/src/src/gguf_loader.cpp:1129:49: note: the temporary was destroyed at the end of the full expression ‘inkling::{anonymous}::require(tensors, std::__cxx11::basic_string<char>(((const char*)"blk.0.ffn_gate_up_exps.weight"), std::allocator<char>()))’
+#11 11.45  1129 |                 const TensorInfo & tgu = require(tensors, "blk.0.ffn_gate_up_exps.weight");
+#11 11.45       |                                          ~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+#11 11.54 /opt/nib/src/src/main.cpp: In function ‘void print_usage(const char*)’:
+#11 11.54 /opt/nib/src/src/main.cpp:152:106: warning: format ‘%G’ expects a matching ‘double’ argument [-Wformat=]
+#11 11.54   152 |         "                               number of PRISM experts resident in GPU VRAM (default 128 = 100% GPU;\n"
+#11 11.54       |                                                                                                        ~~^
+#11 11.54       |                                                                                                          |
+#11 11.54       |                                                                                                          double
+#11 13.41 [ 94%] Building CXX object CMakeFiles/nib_kernel_test.dir/src/kernels_wmma_fp8_stub.cpp.o
+#11 13.41 [ 94%] Building CXX object CMakeFiles/nib_kernel_test.dir/src/prism_cpu_moe.cpp.o
+#11 14.05 [ 97%] Linking CXX executable nib_kernel_test
+#11 14.10 [ 97%] Built target nib_kernel_test
+#11 16.02 [100%] Linking CXX executable nib
+#11 16.08 [100%] Built target nib
+#11 DONE 16.1s
+
+#12 [6/7] RUN ./scripts/spill_audit.sh > build/spill_audit.txt 2>&1; tail -5 build/spill_audit.txt
+#12 0.446 kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+#12 0.446 repack_iq.o                  kernels= 31 maxVGPR= 40 maxSGPR= 34 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+#12 0.446 repack_soa.o                 kernels=  3 maxVGPR= 17 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+#12 0.446 test_rdna_kernels.o          kernels=  2 maxVGPR= 39 maxSGPR= 22 maxLDS= 1536 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+#12 0.446 ==> AUDIT PASS: 0 SGPR spills, 0 VGPR spills, 0 private segment, 0 stubs (gfx1100)
+#12 DONE 0.5s
+
+#13 [7/7] WORKDIR /opt/nib
+#13 DONE 0.0s
+
+#14 exporting to image
+#14 exporting layers
+#14 exporting layers 0.4s done
+#14 exporting manifest sha256:2af58ab97e91875060538187d69244583723d9f3e01e66eae11930c130416e2d done
+#14 exporting config sha256:479eb8a2e315695f3af56ed26fd0485c108b0c4430f674cd1cb948fe9f618412 done
+#14 exporting attestation manifest sha256:dfc2486abd50900e4dccbf094ceec785f2b795f1a0290907a37945799602a762 done
+#14 exporting manifest list sha256:ee914beebc448c1a173045e4d4dbde0ce136ce40a37eeef2c7ccb08f72fec688 done
+#14 naming to docker.io/library/nib-rocm:0.5.1-main-8e22916 done
+#14 unpacking to docker.io/library/nib-rocm:0.5.1-main-8e22916 0.1s done
+#14 DONE 0.6s

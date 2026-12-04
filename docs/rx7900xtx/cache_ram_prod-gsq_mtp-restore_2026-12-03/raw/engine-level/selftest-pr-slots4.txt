@@ -1,0 +1,180 @@
+[nib] GPU: AMD Radeon RX 7900 XTX (gfx1100, RDNA3, 48 MPs, wave32, 23.98 GiB VRAM)
+[step7i] occupancy blocks/WGP (wgp=48): wo_b=2 wo_c=2 wo_c_h2=3 mix_rms_qkv=4 a_qkv=4 a_v3=4
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded /models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 1.105 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=4096 slots=4 slot_ctx=1024 ubatch=512 swa_cap=1536 kv=q8_0 sparse_pages=0 total_vram=11.40 GiB (weights=10.49 GiB, kv+scratch=0.90 GiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 316 kernel nodes!
+[SELFTEST] Prefill vs Decode (5 tokens): next_pf=96 next_dec=96 | max_diff=0.76037 | cos_sim=0.9997306
+[selftest] sampler bonus    T=1.5: 20000 draws, bad=0, chi2=124.6 (dof=115, gate 206.0), |Z/Z_ref-1|=9.22e-08, |p(excl)-ref|=0.00e+00, p(argmax)=0.2116 -> PASS
+[selftest] sampler residual T=1.5: 20000 draws, bad=0, chi2=135.3 (dof=134, gate 232.2), |Z/Z_ref-1|=9.22e-08, |p(excl)-ref|=1.95e-08, p(argmax)=0.2116 -> PASS
+[selftest] sampler min_p=0.05: 4000 draws, bad=0, outside kept set=0 -> PASS
+[selftest] sampler batch(4x heterogeneous): mismatches=0 -> PASS
+[selftest] slot snapshot: contiguous pinned D2H of 56.9 MiB: 4.18 ms (14.3 GB/s)
+[selftest] slot snapshot: 640+320 tok, snapshot 100.5 MiB in 22.2 ms, prompt-end ring 56.9 MiB in 19.1 ms pageable / 7.8 ms pinned [packed transfers]
+[SELFTEST] Slot snapshot full      -> s0 (960 tok, restore 95.4 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot rewind    -> s0 (640 tok, restore 263.8 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot at-prompt -> s0 (640 tok, restore 92.1 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot increment -> s0 (960 tok, restore 485.4 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[selftest] slot snapshot: incremental save of 320 new rows into s0 snapshot: 19.8 ms
+[SELFTEST] Slot snapshot full      -> s3 (960 tok, restore 94.6 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot rewind    -> s3 (640 tok, restore 265.3 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot at-prompt -> s3 (640 tok, restore 92.5 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[SELFTEST] Slot snapshot increment -> s3 (960 tok, restore 483.0 ms): 8-step greedy match | max_diff=0 (cold-vs-cold 0) bit-exact -> PASS
+[selftest] slot snapshot: incremental save of 320 new rows into s3 snapshot: 20.1 ms
+[InklingEngine] MTP I/O enabled (4 slots): taps=9.0 MiB verify_raw=19.5 MiB hist_bak=14.6 MiB
+[dspark] captured 3 static solo draft HIP graphs (slot-agnostic)
+[dspark] drafter ready: layers=3 inter=9216 ctx=4096 slots=4 short_K=32834 vocab=200058 vram=749 MiB
+[dspark] gemv differential (m=8 rows vs engine 1-row GEMV): max |d| = 9.53674e-07
+[dspark] shortlist head differential vs lm_head: max |d| = 2.38419e-07 (row 2861, id 4531, short_K=32834)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 320 kernel nodes!
+[InklingEngine] Captured static verify_nslot(n=1, total_m=2, agnostic=0, key=0x81) HIP Graph: 641 nodes (cached 1/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=4, agnostic=0, key=0x83) HIP Graph: 681 nodes (cached 2/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=8, agnostic=0, key=0x87) HIP Graph: 761 nodes (cached 3/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=16, agnostic=0, key=0x8f) HIP Graph: 969 nodes (cached 4/128)
+[selftest] draft anchor sensitivity (100 vs 101): max |d(logit)| = 8.94316
+[selftest] draft context sensitivity (populated vs reset): max |d(logit)| = 0
+[selftest] tok_norm rms=0.9021  output_norm rms=5.5911
+[selftest] A: verify(m) vs sequential decode (argmax + bit-exact logits)
+  [FAIL] m=2 row 0: logits differ (max |d| = 0.00289345)
+  [FAIL] m=2 row 1: logits differ (max |d| = 0.00435543)
+  [FAIL] m=4 row 0: logits differ (max |d| = 0.00289345)
+  [FAIL] m=4 row 1: logits differ (max |d| = 0.00435543)
+  [FAIL] m=4 row 2: logits differ (max |d| = 0.00566959)
+  [FAIL] m=4 row 3: logits differ (max |d| = 0.00555801)
+  [FAIL] m=8 row 0: logits differ (max |d| = 0.00289345)
+  [FAIL] m=8 row 1: logits differ (max |d| = 0.00435543)
+  [FAIL] m=8 row 2: logits differ (max |d| = 0.00566959)
+  [FAIL] m=8 row 3: logits differ (max |d| = 0.00555801)
+  [FAIL] m=8 row 4: logits differ (max |d| = 0.0060339)
+  [FAIL] m=8 row 5: logits differ (max |d| = 0.0060873)
+  [FAIL] m=8 row 6: logits differ (max |d| = 0.205886)
+  [FAIL] m=8 row 7: logits differ (max |d| = 0.0379353)
+  [FAIL] m=16 row 0: logits differ (max |d| = 0.00289345)
+  [FAIL] m=16 row 1: logits differ (max |d| = 0.00435543)
+  [FAIL] m=16 row 2: logits differ (max |d| = 0.00566959)
+  [FAIL] m=16 row 3: logits differ (max |d| = 0.00555801)
+  [FAIL] m=16 row 4: logits differ (max |d| = 0.0060339)
+  [FAIL] m=16 row 5: logits differ (max |d| = 0.0060873)
+  [FAIL] m=16 row 6: logits differ (max |d| = 0.205886)
+  [FAIL] m=16 row 7: logits differ (max |d| = 0.0379353)
+  [FAIL] m=16 row 8: logits differ (max |d| = 0.021431)
+  [FAIL] m=16 row 9: logits differ (max |d| = 0.0206099)
+  [FAIL] m=16 row 10: logits differ (max |d| = 0.0186462)
+  [FAIL] m=16 row 11: logits differ (max |d| = 0.0139351)
+  [FAIL] m=16 row 12: logits differ (max |d| = 0.014308)
+  [FAIL] m=16 row 13: logits differ (max |d| = 0.0205698)
+  [FAIL] m=16 row 14: logits differ (max |d| = 0.27546)
+  [FAIL] m=16 row 15: logits differ (max |d| = 0.0589447)
+[selftest] B: verify_rollback(commit) vs decode (bit-exact next-step logits)
+  [FAIL] m=2 commit=1: next-step logits differ (max |d| = 0.00440502)
+  [FAIL] m=2 commit=2: next-step logits differ (max |d| = 0.00399971)
+  [FAIL] m=4 commit=1: next-step logits differ (max |d| = 0.00440502)
+  [FAIL] m=4 commit=2: next-step logits differ (max |d| = 0.00399971)
+  [FAIL] m=4 commit=3: next-step logits differ (max |d| = 0.00526237)
+  [FAIL] m=4 commit=4: next-step logits differ (max |d| = 0.00627804)
+  [FAIL] m=8 commit=1: next-step logits differ (max |d| = 0.00440502)
+  [FAIL] m=8 commit=2: next-step logits differ (max |d| = 0.00399971)
+  [FAIL] m=8 commit=3: next-step logits differ (max |d| = 0.00526237)
+  [FAIL] m=8 commit=4: next-step logits differ (max |d| = 0.00627804)
+  [FAIL] m=8 commit=5: next-step logits differ (max |d| = 0.00589275)
+  [FAIL] m=8 commit=6: next-step logits differ (max |d| = 0.206106)
+  [FAIL] m=8 commit=7: next-step logits differ (max |d| = 0.0384331)
+  [FAIL] m=8 commit=8: next-step logits differ (max |d| = 0.118411)
+  [FAIL] m=16 commit=1: next-step logits differ (max |d| = 0.00440502)
+  [FAIL] m=16 commit=2: next-step logits differ (max |d| = 0.00399971)
+  [FAIL] m=16 commit=3: next-step logits differ (max |d| = 0.00526237)
+  [FAIL] m=16 commit=4: next-step logits differ (max |d| = 0.00627804)
+  [FAIL] m=16 commit=5: next-step logits differ (max |d| = 0.00589275)
+  [FAIL] m=16 commit=6: next-step logits differ (max |d| = 0.206106)
+  [FAIL] m=16 commit=7: next-step logits differ (max |d| = 0.0384331)
+  [FAIL] m=16 commit=8: next-step logits differ (max |d| = 0.118411)
+  [FAIL] m=16 commit=9: next-step logits differ (max |d| = 0.0264025)
+  [FAIL] m=16 commit=10: next-step logits differ (max |d| = 0.0988655)
+  [FAIL] m=16 commit=11: next-step logits differ (max |d| = 0.0259752)
+  [FAIL] m=16 commit=12: next-step logits differ (max |d| = 0.0692368)
+  [FAIL] m=16 commit=13: next-step logits differ (max |d| = 0.0248985)
+  [FAIL] m=16 commit=14: next-step logits differ (max |d| = 0.02279)
+  [FAIL] m=16 commit=15: next-step logits differ (max |d| = 0.04388[InklingEngine] Captured static verify_nslot(n=1, total_m=3, agnostic=0, key=0x82) HIP Graph: 649 nodes (cached 5/128)
+[InklingEngine] Captured static verify_nslot(n=1, total_m=5, agnostic=0, key=0x84) HIP Graph: 713 nodes (cached 6/128)
+52)
+  [FAIL] m=16 commit=16: next-step logits differ (max |d| = 0.142636)
+[selftest] C: 64-token greedy parity (non-MTP vs --mtp)
+  [ok]   all 64 tokens identical
+[mtp] 64 tokens in 641.51 ms = 99.76 tok/s | rounds=44 avg_accepted=0.43 tok/round=1.43 avg_m=2.41
+[mtp] per round: draft=1.20 ms verify=13.19 ms (10.02 ms/tok wall) | verify m: 44 calls
+[InklingEngine] Captured static verify_nslot(n=2, total_m=8, agnostic=0, key=0x8193) HIP Graph: 801 nodes (cached 7/128)
+[InklingEngine] Captured static verify_nslot(n=4, total_m=16, agnostic=0, key=0x4064d1b3) HIP Graph: 1089 nodes (cached 8/128)
+[InklingEngine] Captured static verify_nslot(n=4, total_m=10, agnostic=0, key=0x40045133) HIP Graph: 969 nodes (cached 9/128)
+[selftest] E: verify_step_2slot(4+4) & verify_rollback_2slot vs independent decode
+  [FAIL] s0 row 0: argmax 1 vs 1, max |d| = 0.00289345
+  [FAIL] s1 row 0: argmax 1 vs 1, max |d| = 0.00309181
+  [FAIL] s0 row 1: argmax 1 vs 1, max |d| = 0.00435543
+  [FAIL] s1 row 1: argmax 1 vs 1, max |d| = 0.00405884
+  [FAIL] s0 row 2: argmax 1 vs 1, max |d| = 0.00566959
+  [FAIL] s1 row 2: argmax 1 vs 1, max |d| = 0.00538254
+  [FAIL] s0 row 3: argmax 1 vs 1, max |d| = 0.00555801
+  [FAIL] s1 row 3: argmax 1 vs 1, max |d| = 0.00680923
+  [FAIL] rollback_2slot(c0=1, c1=1): max |d| s0=0.00410938 s1=0
+  [FAIL] rollback_2slot(c0=1, c1=2): max |d| s0=0.00410938 s1=0
+  [FAIL] rollback_2slot(c0=1, c1=3): max |d| s0=0.00410938 s1=0
+  [FAIL] rollback_2slot(c0=1, c1=4): max |d| s0=0.00410938 s1=0
+  [FAIL] rollback_2slot(c0=2, c1=1): max |d| s0=0.00472879 s1=0
+  [FAIL] rollback_2slot(c0=2, c1=2): max |d| s0=0.00472879 s1=0
+  [FAIL] rollback_2slot(c0=2, c1=3): max |d| s0=0.00472879 s1=0
+  [FAIL] rollback_2slot(c0=2, c1=4): max |d| s0=0.00472879 s1=0
+  [FAIL] rollback_2slot(c0=3, c1=1): max |d| s0=0.00593376 s1=0
+  [FAIL] rollback_2slot(c0=3, c1=2): max |d| s0=0.00593376 s1=0
+  [FAIL] rollback_2slot(c0=3, c1=3): max |d| s0=0.00593376 s1=0
+  [FAIL] rollback_2slot(c0=3, c1=4): max |d| s0=0.00593376 s1=0
+  [FAIL] rollback_2slot(c0=4, c1=1): max |d| s0=0.00648689 s1=0
+  [FAIL] rollback_2slot(c0=4, c1=2): max |d| s0=0.00648689 s1=0
+  [FAIL] rollback_2slot(c0=4, c1=3): max |d| s0=0.00648689 s1=0
+  [FAIL] rollback_2slot(c0=4, c1=4): max |d| s0=0.00648689 s1=0
+[selftest] F: dspark draft_slot (non-zero slot) & draft_nslot vs independent draft_slot
+  [ok]   draft_slot(1) == draft_slot(0) on identical prompt: max |d(conf)| = 0
+  [ok]   dspark draft_nslot(2) slot isolation (identical prompts): bit-exact (max |d(conf)| = 0)
+  [FAIL] dspark draft_nslot(2) mismatch (perm=1 md_perm=0, wmma_match=12/14, max |d(conf)|=0.0190792)
+  [ok]   dspark draft_nslot(4): permutation bit-exact (0 diff), WMMA vs GEMV 26/28 tok match, max |d(conf)|=0.0293903
+  [FAIL] dspark draft_nslot({1,3}) mismatch (exact=1 md_exact=0, wmma_match=12/14, max |d(conf)|=0.0293903)
+[selftest] G: verify_step_nslot(4 slots, 4x4=16 + hetero m=1..4) & verify_rollback_nslot
+  [FAIL] s0 row 0: argmax 1 vs 1, max |d| = 0.00289345
+  [FAIL] s0 row 1: argmax 1 vs 1, max |d| = 0.00435543
+  [FAIL] s0 row 2: argmax 1 vs 1, max |d| = 0.00566959
+  [FAIL] s0 row 3: argmax 1 vs 1, max |d| = 0.00555801
+  [FAIL] s1 row 0: argmax 1 vs 1, max |d| = 0.00309181
+  [FAIL] s1 row 1: argmax 1 vs 1, max |d| = 0.00405884
+  [FAIL] s1 row 2: argmax 1 vs 1, max |d| = 0.00538254
+  [FAIL] s1 row 3: argmax 1 vs 1, max |d| = 0.00680923
+  [FAIL] s2 row 0: argmax 1 vs 1, max |d| = 0.00649452
+  [FAIL] s2 row 1: argmax 1 vs 1, max |d| = 0.0118866
+  [FAIL] s2 row 2: argmax 1 vs 1, max |d| = 0.00930214
+  [FAIL] s2 row 3: argmax 122 vs 122, max |d| = 0.00979805
+  [FAIL] s3 row 0: argmax 241 vs 241, max |d| = 0.00384712
+  [FAIL] s3 row 1: argmax 112 vs 112, max |d| = 0.00666046
+  [FAIL] s3 row 2: argmax 241 vs 241, max |d| = 0.0127583
+  [FAIL] s3 row 3: argmax 1 vs 1, max |d| = 0.0101585
+  [FAIL] hetero s0(m=1) row 0: max |d| = 0.00289345
+  [FAIL] hetero s1(m=2) row 0: max |d| = 0.00309181
+  [FAIL] hetero s1(m=2) row 1: max |d| = 0.00405884
+  [FAIL] hetero s2(m=3) row 0: max |d| = 0.00649452
+  [FAIL] hetero s2(m=3) row 1: max |d| = 0.0118866
+  [FAIL] hetero s2(m=3) row 2: max |d| = 0.00930214
+  [FAIL] hetero s3(m=4) row 0: max |d| = 0.00384712
+  [FAIL] hetero s3(m=4) row 1: max |d| = 0.00666046
+  [FAIL] hetero s3(m=4) row 2: max |d| = 0.0127583
+  [FAIL] hetero s3(m=4) row 3: max |d| = 0.0101585
+  [FAIL] rollback_nslot case 0 s0: max |d| = 0.00410938
+  [FAIL] rollback_nslot case 0 s1: max |d| = 0.00521183
+  [FAIL] rollback_nslot case 0 s2: max |d| = 0.0426593
+  [FAIL] rollback_nslot case 0 s3: max |d| = 0.0116611
+  [FAIL] rollback_nslot case 1 s0: max |d| = 0.00648689
+  [FAIL] rollback_nslot case 1 s1: max |d| = 0.00513744
+  [FAIL] rollback_nslot case 1 s2: max |d| = 0.0104742
+  [FAIL] rollback_nslot case 1 s3: max |d| = 0.00419903
+  [FAIL] rollback_nslot case 2 s0: max |d| = 0.00410938
+  [FAIL] rollback_nslot case 2 s1: max |d| = 0.00566101
+  [FAIL] rollback_nslot case 2 s2: max |d| = 0.0104742
+  [FAIL] rollback_nslot case 2 s3: max |d| = 0.00843334
+  [info] graph captures: commit=1 draft=9 verify_nslot=9 (cache=9)

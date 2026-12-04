@@ -1,0 +1,68 @@
+# cache_ram_bench environment  (2026-12-03T17:51:47+00:00)
+## nib
+nib 0.5.1 (built: gfx1100, runtime: gfx1100 [AMD Radeon RX 7900 XTX], git 604d666)
+## checkout
+42b7930 server: keep MTP on conversations restored from the host cache
+?? docs/rx7900xtx/cache_ram_prod-gsq_mtp-restore_2026-12-03/
+## cmake
+CMAKE_BUILD_TYPE:STRING=Release
+CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+CMAKE_EXE_LINKER_FLAGS:STRING=
+GPU_TARGET:STRING=gfx1100
+ROCM_PATH:PATH=/opt/rocm
+## OS
+Linux 6.8.0-138-generic #138-Ubuntu SMP PREEMPT_DYNAMIC Fri Jul 31 22:41:49 UTC 2026 x86_64
+PRETTY_NAME="Ubuntu 24.04.4 LTS"
+NAME="Ubuntu"
+## CPU / RAM
+ AMD Ryzen 9 9950X 16-Core Processor | threads=32
+               total        used        free      shared  buff/cache   available
+Mem:              60          22           5           0          32          37
+## GPU
+03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT/7900 XTX/7900M] (rev c8)
+07:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon RX 7900 XT/7900 XTX/7900M] (rev c8)
+76:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Device 13c0 (rev c1)
+Driver version: 6.8.0-138-generic
+GPU[0]		: VBIOS version: 115-D702BS0-103
+GPU[0]		: VRAM Total Memory (B): 25753026560
+GPU[0]		: VRAM Total Used Memory (B): 27856896
+GPU[0]		: Card Series: 		AMD Radeon RX 7900 XTX
+GPU[0]		: Card Model: 		0x744c
+GPU[0]		: Card Vendor: 		Advanced Micro Devices, Inc. [AMD/ATI]
+GPU[0]		: Card SKU: 		D702BS0
+GPU[0]		: Subsystem ID: 	0x060f
+GPU[0]		: Device Rev: 		0xc8
+GPU[0]		: Node ID: 		2
+GPU[0]		: GUID: 		14270
+GPU[0]		: GFX Version: 		gfx1100
+GPU: 0
+    USAGE:
+        GFX_ACTIVITY: 19 %
+        UMC_ACTIVITY: 3 %
+        MM_ACTIVITY: 0 %
+        VCN_ACTIVITY: [0 %, N/A, N/A, N/A]
+        JPEG_ACTIVITY: [N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A, N/A]
+        GFX_BUSY_INST: N/A
+        JPEG_BUSY: N/A
+        VCN_BUSY: N/A
+    POWER:
+        SOCKET_POWER: 58 W
+        GFX_VOLTAGE: 427 mV
+        SOC_VOLTAGE: 776 mV
+        MEM_VOLTAGE: 745 mV
+        THROTTLE_STATUS: THROTTLED
+  Marketing Name:          AMD Radeon RX 7900 XTX             
+  Marketing Name:          AMD Ryzen 9 9950X 16-Core Processor
+  Name:                    gfx1100                            
+## toolchain
+HIP version: 7.2.53211-e1a6bc5663
+AMD clang version 22.0.0git (https://github.com/RadeonOpenCompute/llvm-project roc-7.2.1 26084 f58b06dce1f9c15707c5f808fd002e18c2accf7e)
+cmake version 3.28.3
+g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+Python 3.12.3
+## model
+-rw-rw-r-- 1 ubuntu ubuntu 11425259648 Nov 30 13:47 /models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf
+-rw-rw-r-- 1 ubuntu ubuntu   345910944 Nov 30 13:32 /models/mmproj-Inkling-2-Mini-Q8_0.gguf
+-rw-rw-r-- 1 ubuntu ubuntu   635801416 Nov 30 13:30 /models/mtp.safetensors
+## command
+scripts/cache_ram_bench.sh --bin /opt/nib/src/build/nib --mtp /models/mtp.safetensors --mmproj /models/mmproj-Inkling-2-Mini-Q8_0.gguf --model /models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf --slots 4 --ctx 524288 --kv-type q4_1 --sparse-pages 0 --serve-args --ubatch 1024 --cache-ram 14336 --scenarios basic,scale,evict,multi,reason,stall --out docs/rx7900xtx/cache_ram_prod-gsq_2026-12-03 --scenarios basic,scale,evict,multi,reason,stress,stall,mm,reset --long-doc-tokens 32000 --repeat 3 --selftest --out docs/rx7900xtx/cache_ram_prod-gsq_mtp-restore_2026-12-03
