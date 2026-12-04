@@ -1717,6 +1717,25 @@ public:
             ::close(fd);
             return;
         }
+        // API key check (skip static UI, logo/favicon, /health)
+        if (!cfg_.api_key.empty() && req.path != "/" && req.path != "/index.html" &&
+            req.path != "/ui" && req.path.rfind("/ui/", 0) != 0 &&
+            req.path != "/logo.svg" && req.path != "/nib-logo.svg" &&
+            req.path != "/favicon.svg" && req.path != "/favicon.ico" &&
+            req.path != "/health") {
+            auto hit = req.headers.find("authorization");
+            std::string got = hit == req.headers.end() ? "" : hit->second;
+            const std::string prefix = "Bearer ";
+            if (got.rfind(prefix, 0) == 0) got = got.substr(prefix.size());
+            while (!got.empty() && (got.front() == ' ' || got.front() == '\t')) got.erase(got.begin());
+            while (!got.empty() && (got.back() == ' ' || got.back() == '\t')) got.pop_back();
+            if (got != cfg_.api_key) {
+                send_http_response(fd, 401, "Unauthorized", "application/json",
+                                   "{\"error\":{\"message\":\"Invalid or missing API key\",\"type\":\"auth_error\"}}");
+                ::close(fd);
+                return;
+            }
+        }
         if (req.method == "GET" &&
             (req.path == "/" || req.path == "/index.html" ||
              req.path == "/ui" || req.path.rfind("/ui/", 0) == 0)) {
