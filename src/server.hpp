@@ -27,6 +27,7 @@ struct ServerConfig {
     float       default_min_p = 0.0f;
     int         default_top_k = 0;
     std::string output_dir = "outputs";
+    std::string api_key;   // empty = auth disabled
 };
 
 // Runs a blocking, multi-threaded OpenAI-compatible HTTP/1.1 + SSE server

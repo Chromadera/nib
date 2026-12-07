@@ -1668,6 +1668,7 @@ int main(int argc, char ** argv) {
     std::string serve_host = "127.0.0.1";
     int serve_port = 4444;
     std::string serve_model_name = "inkling-2-mini";
+    std::string serve_api_key;
     bool no_vision = false;
     bool serve_strict_slot_ctx = false;
     int32_t serve_max_slot_ctx = 0;
@@ -1888,6 +1889,7 @@ int main(int argc, char ** argv) {
         else if (a == "--host" && i + 1 < argc) serve_host = argv[++i];
         else if (a == "--port" && i + 1 < argc) serve_port = std::atoi(argv[++i]);
         else if (a == "--model-name" && i + 1 < argc) serve_model_name = argv[++i];
+        else if (a == "--api-key" && i + 1 < argc) serve_api_key = argv[++i];
         else if (a == "--slots" && i + 1 < argc) {
             cfg.n_slots = std::atoi(argv[++i]);
             explicit_slots = true;
@@ -2469,6 +2471,7 @@ int main(int argc, char ** argv) {
         scfg.host = serve_host;
         scfg.port = serve_port;
         scfg.model_name = serve_model_name;
+        scfg.api_key = serve_api_key;
         scfg.spec_threshold = spec_threshold;
         scfg.spec_threshold_explicit = explicit_spec_threshold;
         scfg.mtp_enabled = (drafter_ptr != nullptr);
