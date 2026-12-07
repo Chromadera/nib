@@ -1,0 +1,6 @@
+ok slots1-cacheon
+ok slots2-cacheon
+ok slots4-cacheon
+ok selftest-slots1
+ok selftest-slots2
+ok selftest-slots4

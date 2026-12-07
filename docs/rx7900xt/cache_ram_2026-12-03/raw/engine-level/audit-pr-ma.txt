@@ -1,0 +1,210 @@
+=== Auditing GPU target: gfx1100 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  9 maxSGPR= 22 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 72 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 96 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=197 maxSGPR= 93 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=114 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=146 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=147 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 64 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=212 maxSGPR=101 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=121 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 74 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=174 maxSGPR= 30 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 40 maxSGPR= 34 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 17 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1101 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  9 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 72 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 96 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=197 maxSGPR= 93 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=114 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=146 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=147 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 64 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=212 maxSGPR=101 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=121 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 77 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=174 maxSGPR= 30 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 40 maxSGPR= 34 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 17 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1102 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  9 maxSGPR= 22 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 72 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 74 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=144 maxSGPR= 95 maxLDS=26828 maxPriv=  404 sgprSpills=0 vgprSpills=1141 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=112 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=152 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=152 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 69 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=192 maxSGPR=101 maxLDS=61696 maxPriv=  112 sgprSpills=0 vgprSpills=154 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=127 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 74 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=150 maxSGPR= 30 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 40 maxSGPR= 34 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 17 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1103 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  9 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 72 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 74 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=144 maxSGPR= 95 maxLDS=26828 maxPriv=  404 sgprSpills=0 vgprSpills=1141 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=112 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=152 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=152 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 69 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=192 maxSGPR=101 maxLDS=61696 maxPriv=  112 sgprSpills=0 vgprSpills=154 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=127 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 77 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=150 maxSGPR= 30 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 40 maxSGPR= 34 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 17 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1150 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  8 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 67 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 74 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=144 maxSGPR= 95 maxLDS=26828 maxPriv=  404 sgprSpills=0 vgprSpills=1141 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=112 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=152 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=152 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 69 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=192 maxSGPR=101 maxLDS=61696 maxPriv=  112 sgprSpills=0 vgprSpills=154 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=127 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 77 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=150 maxSGPR= 32 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 38 maxSGPR= 36 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 16 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1151 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  8 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=193 maxSGPR= 54 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 67 maxSGPR= 49 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 96 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=197 maxSGPR= 93 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=114 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=146 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=147 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 44 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=189 maxSGPR= 64 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 29 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 42 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR=115 maxSGPR= 62 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=212 maxSGPR=101 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=121 maxSGPR= 41 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=115 maxSGPR= 77 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR=111 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 54 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=174 maxSGPR= 32 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=191 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels=  3 maxVGPR= 44 maxSGPR= 48 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 38 maxSGPR= 36 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 16 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1200 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  8 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=136 maxSGPR= 56 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 53 maxSGPR= 45 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 96 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=197 maxSGPR= 89 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=114 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=175 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=175 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 43 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=184 maxSGPR= 66 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 28 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 40 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR= 96 maxSGPR= 72 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=217 maxSGPR=101 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=122 maxSGPR= 40 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=118 maxSGPR= 91 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR= 96 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 52 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=182 maxSGPR= 32 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=177 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  8 maxVGPR=143 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels= 25 maxVGPR=166 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 38 maxSGPR= 39 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 16 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+=== Auditing GPU target: gfx1201 ===
+kernels_cache_xfer.o         kernels=  1 maxVGPR=  8 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_core.o               kernels= 49 maxVGPR=136 maxSGPR= 56 maxLDS=18432 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_decode_fused.o       kernels= 13 maxVGPR=155 maxSGPR= 62 maxLDS=15080 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dflash2_mtp.o        kernels= 25 maxVGPR= 53 maxSGPR= 45 maxLDS=16456 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_dspark_mtp.o         kernels= 29 maxVGPR= 96 maxSGPR= 52 maxLDS=33792 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa.o                 kernels= 13 maxVGPR=197 maxSGPR= 89 maxLDS=26828 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v2.o       kernels= 21 maxVGPR=114 maxSGPR= 78 maxLDS= 8192 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v3.o       kernels= 14 maxVGPR=175 maxSGPR= 78 maxLDS=12484 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_fa_decode_v4.o       kernels= 72 maxVGPR=175 maxSGPR= 79 maxLDS=13252 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_gemv_soa.o           kernels= 12 maxVGPR=134 maxSGPR= 43 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_iq.o             kernels= 59 maxVGPR=184 maxSGPR= 66 maxLDS=36928 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_moe_v3.o             kernels= 20 maxVGPR=163 maxSGPR= 28 maxLDS=13824 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_mtp_verify.o         kernels= 10 maxVGPR= 23 maxSGPR= 40 maxLDS= 9268 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_prism_vq4.o          kernels= 26 maxVGPR= 96 maxSGPR= 72 maxLDS=40960 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_sparse_global.o      kernels= 32 maxVGPR=217 maxSGPR=101 maxLDS=61696 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7h_fused.o       kernels= 13 maxVGPR=122 maxSGPR= 40 maxLDS=20608 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7i_fused.o       kernels=  6 maxVGPR=118 maxSGPR= 91 maxLDS=24996 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_step7j_fdot2.o       kernels= 24 maxVGPR= 96 maxSGPR= 70 maxLDS=36864 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_verify_batch.o       kernels= 16 maxVGPR=251 maxSGPR= 52 maxLDS=27652 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_vision.o             kernels=  7 maxVGPR=182 maxSGPR= 32 maxLDS=17408 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma.o               kernels= 32 maxVGPR=177 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8.o           kernels=  8 maxVGPR=143 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+kernels_wmma_fp8_iq.o        kernels= 25 maxVGPR=166 maxSGPR= 50 maxLDS=34336 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_iq.o                  kernels= 31 maxVGPR= 38 maxSGPR= 39 maxLDS=   32 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+repack_soa.o                 kernels=  3 maxVGPR= 16 maxSGPR= 19 maxLDS=    0 maxPriv=    0 sgprSpills=0 vgprSpills=0 stubs=0 
+==> AUDIT FAIL
+exit=1

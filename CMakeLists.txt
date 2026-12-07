@@ -90,6 +90,8 @@ add_hip_object(kernels_fa            "src/kernels_fa_relbias.hip")
 add_hip_object(kernels_gemv_soa      "src/kernels_gemv_soa.hip")
 add_hip_object(kernels_wmma          "src/kernels_wmma_prefill.hip")
 add_hip_object(kernels_vision        "src/kernels_vision.hip")
+add_hip_object(kernels_cache_xfer    "src/kernels_cache_xfer.hip"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/cache_xfer.h")
 add_hip_object(kernels_sparse_global "src/kernels_sparse_global.hip"
     "${CMAKE_CURRENT_SOURCE_DIR}/include/sparse_global.h")
 add_hip_object(kernels_decode_fused  "src/kernels_decode_fused.hip"
@@ -167,6 +169,7 @@ set(NIB_HIP_OBJECTS
     ${kernels_moe_iq_OBJ}
     ${kernels_dflash2_mtp_OBJ}
     ${kernels_prism_vq4_OBJ}
+    ${kernels_cache_xfer_OBJ}
 )
 set(NIB_FP8_HOST_SOURCES "")
 if(NIB_HAVE_RDNA4_FP8)

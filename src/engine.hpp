@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -225,20 +226,98 @@ public:
     bool decode_batch(const int32_t * slots, const int32_t * token_ids, int batch_size,
                       int32_t * out_argmax, float * out_logits_buf = nullptr);
 
-    // Host-RAM snapshot of slot 0's mutable non-Global state (40 SWA rings +
-    // 48 short-conv histories) at a prompt boundary. Zero extra VRAM.
-    // Global KV [0..pos) is immutable during subsequent slot-0 decode, so
-    // restore rewinds Global k_pos to `pos`, recomputes the partial Quest
-    // boundary page (if sparse_pages > 0), and uploads SWA + short-conv.
-    struct Slot0Checkpoint {
-        int32_t pos = 0;
-        int32_t swa_cap = 0;
-        KVType  kv_type = KV_Q8_0;
-        std::vector<uint8_t> swa_blob;   // packed SWA slots: k_qs, k_d, v_qs, v_d, k_pos
-        std::vector<float>   sconv_blob; // packed sconv_slots_[0..N_LAYER_SLOTS-1].hist
+    // Host-RAM copy of ONE slot's mutable non-Global state at `pos` (a prompt
+    // boundary): the SWA ring rows of the last min(pos, SWA_WINDOW) positions of the
+    // 40 SWA layers (the only ones any later query can attend to: decode reads
+    // positions [qp-W+1, qp], prefill masks qp-kp >= W) and the 48 short-conv
+    // histories.  Zero extra VRAM.  Global KV rows [0, pos) are never
+    // rewritten while the slot keeps decoding past `pos`, so this is all that is
+    // needed to rewind the slot to `pos` in place (prompt-end checkpoint), or to
+    // rebuild the slot at `pos` from a host snapshot's Global rows.
+    // Host buffer that is either pageable (new[]) or pinned (hipHostMalloc).
+    // No default member initialiser: GCC treats a nested class with one as not
+    // default-constructible until InklingEngine is complete, which unique_ptr needs.
+    struct HostBufFree {
+        bool pinned;
+        HostBufFree() noexcept : pinned(false) {}
+        explicit HostBufFree(bool p) noexcept : pinned(p) {}
+        void operator()(uint8_t * p) const;
     };
-    bool save_slot0_checkpoint(Slot0Checkpoint & out) const;
-    bool restore_slot0_checkpoint(const Slot0Checkpoint & ckpt);
+    using HostBuf = std::unique_ptr<uint8_t[], HostBufFree>;
+    struct SlotRingState {
+        int32_t pos      = 0;
+        int32_t swa_cap  = 0;
+        int32_t swa_rows = 0;
+        KVType  kv_type  = KV_Q8_0;
+        size_t  bytes    = 0;
+        HostBuf data;                    // default-initialised
+        bool valid() const { return data != nullptr && pos > 0; }
+        bool pinned() const { return data != nullptr && data.get_deleter().pinned; }
+        void clear() { data.reset(); bytes = 0; pos = 0; swa_rows = 0; }
+    };
+    size_t slot_ring_bytes(int32_t pos) const;
+    // Copies slot `slot`'s SWA rings + short-conv histories at its current position.
+    // Reuses out.data when size and kind match (no per-prompt reallocation).  With
+    // `pinned`, the buffer is page-locked host memory (DMA straight from VRAM, ~3-4x
+    // faster than pageable); falls back to pageable if pinning fails.
+    bool save_slot_ring(int slot, SlotRingState & out, bool pinned = false) const;
+    // Pageable copy of `src` (CPU memcpy), e.g. to move a pinned checkpoint into a
+    // long-lived host-cache entry without keeping that memory page-locked.
+    static bool copy_ring_pageable(const SlotRingState & src, SlotRingState & dst);
+    // In-place rewind of `slot` from slot_pos(slot) >= r.pos back to r.pos: clears
+    // Global k_pos [r.pos, old), recomputes the partial Quest boundary page (if
+    // sparse_pages > 0) and uploads the SWA rings + short-conv histories.
+    // The Global rows [0, r.pos) must still be the ones r was taken with.
+    bool rewind_slot_to_ring(int slot, const SlotRingState & r);
+
+    // Host copy of a slot's Global KV rows, stored in fixed chunks of
+    // SNAP_CHUNK_ROWS positions so a conversation that grows can be re-offloaded
+    // incrementally (only the new rows are copied, earlier chunks are reused).
+    // Chunk layout: for each Global layer slot in order, for each plane (k_qs, k_d,
+    // v_qs, v_d, k_pos), for each head: SNAP_CHUNK_ROWS rows.  Pageable memory.
+    static constexpr int32_t SNAP_CHUNK_ROWS = 1024;
+    struct GlobalRows {
+        size_t chunk_bytes = 0;
+        std::vector<HostBuf> chunks;
+        size_t bytes() const { return chunks.size() * chunk_bytes; }
+        void clear() { chunks.clear(); chunk_bytes = 0; }
+    };
+    size_t global_chunk_bytes() const;
+
+    // Full host-RAM snapshot of ONE slot's sequence state at slot_pos(slot):
+    //   - `global`: Global KV rows [0, pos) of the 8 Global layer slots
+    //   - `ring`: SWA rings + short-conv histories at pos
+    //   - optionally `prompt_ring`: the same at an earlier prompt boundary P < pos
+    //     (attached by the caller), so the snapshot can also be restored at P —
+    //     e.g. when the next request drops the reasoning generated after P.
+    // It does not depend on anything staying resident in VRAM, so it survives the
+    // slot being reused by another conversation and can be restored into ANY slot
+    // (Global KV / k_pos are slot-local; the Quest page metadata is recomputed for
+    // the destination slot on restore).  Used by the host-RAM prompt cache (--cache-ram).
+    struct SlotSnapshot {
+        int32_t pos     = 0;
+        KVType  kv_type = KV_Q8_0;
+        GlobalRows global;
+        SlotRingState ring;
+        SlotRingState prompt_ring;
+        size_t bytes() const { return global.bytes() + ring.bytes + prompt_ring.bytes; }
+    };
+    // Host bytes of a `pos`-token snapshot (Global chunks + one ring) with this config.
+    size_t slot_snapshot_bytes(int32_t pos) const;
+    // Snapshots `slot` at its current position.  With `reuse`, its chunks are taken
+    // over (reuse is left empty) and only rows [min(reuse_rows, pos), pos) are copied:
+    // the caller guarantees rows [0, reuse_rows) of `reuse` still equal the slot's
+    // VRAM rows (e.g. the copy it was restored from, untouched since).
+    bool save_slot_snapshot(int slot, SlotSnapshot & out, GlobalRows * reuse = nullptr,
+                            int32_t reuse_rows = 0) const;
+    // Resets `slot` to `span` segments and loads `snap` into it at snap.pos, or at
+    // snap.prompt_ring.pos when `at_prompt` (requires a valid prompt_ring).  Fails
+    // (leaving the slot reset) if the snapshot does not match the KV config or does
+    // not fit the span.  `snap` is not modified: the caller may keep snap.global as
+    // the base of a later incremental save_slot_snapshot.
+    bool restore_slot_snapshot(int slot, int span, const SlotSnapshot & snap, bool at_prompt = false);
+    // Stats of the packed transfer path (staging kernel + one DMA per window).
+    bool cache_xfer_packed() const { return xfer_stage_ != nullptr; }
 
     // ========================================================================
     // Step 8A: DSpark MTP speculative decoding support
@@ -333,6 +412,33 @@ public:
     size_t verify_nslot_graph_cache_size() const { return verify_nslot_graphs_.size(); }
 
 private:
+    // ---- Packed host <-> VRAM transfers for the prompt cache (lazy, see cache_xfer.h)
+    struct XferSeg {
+        uint8_t * dev;
+        uint8_t * host;
+        size_t    bytes;
+    };
+    // Moves every segment between VRAM and host (synchronous on return).  Segments
+    // are packed per window into a VRAM staging buffer by one kernel and moved with
+    // one DMA: straight to/from host when host_pinned and the window is contiguous
+    // in host memory, else through a pinned bounce buffer (CPU memcpy overlapped
+    // with the next window's DMA).  Falls back to one hipMemcpy per segment if the
+    // staging buffers cannot be allocated.
+    void xfer_segments(std::vector<XferSeg> & segs, bool to_host, bool host_pinned) const;
+    bool ensure_xfer_buffers() const;
+    void free_xfer_buffers();
+    void ring_segments(int slot, const SlotRingState & r, uint8_t * host, std::vector<XferSeg> & segs) const;
+    void global_segments(int slot, const GlobalRows & g, int32_t row_begin, int32_t row_end,
+                         std::vector<XferSeg> & segs) const;
+    static constexpr size_t XFER_STAGE_BYTES = 32u << 20;
+    static constexpr int    XFER_MAX_DESCS   = 8192;
+    mutable uint8_t * xfer_stage_ = nullptr;            // VRAM staging
+    mutable uint8_t * xfer_bounce_[2] = { nullptr, nullptr }; // pinned host
+    mutable void *    xfer_desc_host_[2] = { nullptr, nullptr }; // pinned CacheXferDesc[]
+    mutable void *    xfer_desc_dev_[2] = { nullptr, nullptr };
+    mutable hipEvent_t xfer_ev_[2] = { nullptr, nullptr };
+    mutable bool      xfer_init_failed_ = false;
+
     void alloc_state_and_scratch();
     void alloc_batch_scratch();
     KVCacheSlot          slot_kv_view(int slot_id, int layer_slot) const;

@@ -1,0 +1,21 @@
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 65536 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~3655 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=2 wo_c=2 wo_c_h2=3 mix_rms_qkv=4 a_qkv=4 a_v3=4
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded /models/Inkling-2-Mini-NVFP4-23.gguf in 1.159 s
+[gguf] total VRAM: 16014019232 bytes (15272.2 MiB)
+[InklingEngine] Ready! max_ctx=65536 slots=1 slot_ctx=65536 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=15.96 GiB (weights=14.91 GiB, kv+scratch=1.05 GiB)
+[sparse] select slots: 16 (register) for 1024 page(s)
+[InklingEngine] kv+scratch estimate 1071.0 MiB vs actual 1071.0 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 356 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp512 (tok/s) | tg128 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4138.72 ± 54.66 | 118.80 ± 0.03 |
+|  8192 |  3763.52 ± 19.50 | 115.19 ± 0.02 |
+| 32768 |  3136.21 ± 10.82 | 112.84 ± 0.02 |
+exit=0

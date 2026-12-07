@@ -27,6 +27,13 @@ struct ServerConfig {
     float       default_min_p = 0.0f;
     int         default_top_k = 0;
     std::string output_dir = "outputs";
+    // Host-RAM prompt cache (--cache-ram): when a slot's cached conversation is about to
+    // be overwritten, its full KV/SWA/short-conv state is copied to host RAM so a later
+    // request continuing that conversation restores it instead of re-prefilling.
+    // 0 = disabled (default).
+    size_t      cache_ram_bytes = 0;
+    // Minimum cached prefix (tokens) worth offloading / restoring (--cache-ram-min-tokens).
+    int         cache_ram_min_tokens = 512;
 };
 
 // Runs a blocking, multi-threaded OpenAI-compatible HTTP/1.1 + SSE server

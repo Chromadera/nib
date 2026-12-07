@@ -1,0 +1,16 @@
+[nib] GPU: AMD Radeon RX 7900 XTX (gfx1100, RDNA3, 48 MPs, wave32, 23.98 GiB VRAM)
+[step7i] occupancy blocks/WGP (wgp=48): wo_b=2 wo_c=2 wo_c_h2=3 mix_rms_qkv=4 a_qkv=4 a_v3=4
+[gguf] loaded /models/Inkling-2-Mini-NVFP4-Mixed.gguf in 1.620 s
+[gguf] total VRAM: 17542839968 bytes (16730.2 MiB)
+[InklingEngine] Ready! max_ctx=65536 slots=1 slot_ctx=65536 ubatch=512 swa_cap=1536 kv=q8_0 sparse_pages=0 total_vram=17.85 GiB (weights=16.34 GiB, kv+scratch=1.51 GiB)
+[step7j] occupancy blocks/CU: qkv_384=7
+[InklingEngine] Captured 1-shot static decode HIP Graph: 316 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp512 (tok/s) | tg128 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4850.41 ± 62.27 | 135.39 ± 0.18 |
+|  8192 |  4314.22 ± 20.71 | 130.29 ± 0.01 |
+| 32768 |  3661.69 ± 25.71 | 121.20 ± 0.08 |
