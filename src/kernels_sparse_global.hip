@@ -835,7 +835,11 @@ static __global__ void sparse_topk_pages_prefill_kernel(
 // ----------------------------------------------------------------------------
 
 template <int GQA, int KV_FMT, bool USE_R_PREP>
+#if NIB_ARCH_RDNA3_1024_VGPR
+__launch_bounds__(128) __attribute__((amdgpu_waves_per_eu(8, 12)))
+#else
 __launch_bounds__(128) __attribute__((amdgpu_waves_per_eu(12, 16)))
+#endif
 static __global__ void inkling_fa_decode_sparse_global_kernel(
         const float    * __restrict__ q,
         KVCacheSlot                   kv_slot,
@@ -1966,7 +1970,11 @@ static __global__ void sparse_score_pages_prefill_wmma_kernel(
 }
 
 template <int NWARPS, int BC, int KV_FMT, bool USE_R_PREP>
+#if NIB_ARCH_RDNA3_1024_VGPR
+__launch_bounds__(NWARPS * 32) __attribute__((amdgpu_waves_per_eu(3, 8)))
+#else
 __launch_bounds__(NWARPS * 32) __attribute__((amdgpu_waves_per_eu(5, 12)))
+#endif
 static __global__ void inkling_fa_prefill_gqa_wmma_sparse_global_kernel(
         const float * __restrict__ q,
         KVCacheSlot                kv_slot,

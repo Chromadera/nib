@@ -3891,8 +3891,11 @@ void launch_ctrl_apply_ffn_norm_router_topk_decode(
         float * topk_w_out,
         float * router_scratch,
         hipStream_t stream) {
-    if (router_scratch != nullptr) {
+    if (router_scratch != nullptr &&
+        nib_grid_coresident((const void *)ctrl_apply_ffn_norm_decode_kernel, 256, N_EMBD / 32, 4)) {
         // Split path (no 128-block spin-wait): apply+norm (72 blocks) then router+Top-8 (32 blocks).
+        // Guarded by nib_grid_coresident so small-WGP GPUs (e.g. 6-WGP Radeon 780M gfx1103)
+        // never spin-barrier deadlock on 72 blocks x 256 threads and take the barrier-free fallback.
         hipLaunchKernelGGL(
             ctrl_apply_ffn_norm_decode_kernel,
             dim3(N_EMBD / 32), dim3(256), 0, stream,

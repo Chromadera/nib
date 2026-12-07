@@ -30,6 +30,16 @@
 #  define NIB_ARCH_RDNA3 0
 #endif
 
+// RDNA3 / RDNA3.5 1024-VGPR/SIMD parts (Navi 33 gfx1102, Phoenix/Hawk Point gfx1103,
+// Strix Point gfx1150) have 2/3 the per-SIMD VGPR file of Navi 31/32 & Strix Halo
+// (gfx1100/gfx1101/gfx1151, 1536 VGPRs/SIMD). Scale high waves-per-EU hints on
+// these targets so LLVM never spills VGPRs to scratch memory.
+#if defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__)
+#  define NIB_ARCH_RDNA3_1024_VGPR 1
+#else
+#  define NIB_ARCH_RDNA3_1024_VGPR 0
+#endif
+
 #if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__)
 #  define NIB_ARCH_RDNA4 1
 #else

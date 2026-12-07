@@ -82,7 +82,11 @@ static __device__ __forceinline__ void wave32_fa_fwht128_4(
 //   - Optional self-resetting atomic combine (eliminates combine kernel launch!)
 // ============================================================================
 template <int GQA, bool IS_SWA, int KV_FMT>
+#if NIB_ARCH_RDNA3_1024_VGPR
+__launch_bounds__(128) __attribute__((amdgpu_waves_per_eu(8, 12)))
+#else
 __launch_bounds__(128) __attribute__((amdgpu_waves_per_eu(12, 16)))
+#endif
 static __global__ void inkling_fa_decode_kernel(
         const float    * __restrict__ q,
         KVCacheSlot                   kv_slot,
@@ -1198,7 +1202,11 @@ static __device__ __forceinline__ wmma_hfrag_t load_vt_wmma_frag(
 }
 
 template <int NWARPS, int BC, bool IS_SWA, int KV_FMT>
+#if NIB_ARCH_RDNA3_1024_VGPR
+__launch_bounds__(NWARPS * 32) __attribute__((amdgpu_waves_per_eu((NWARPS == 6) ? 5 : 4, 8)))
+#else
 __launch_bounds__(NWARPS * 32) __attribute__((amdgpu_waves_per_eu((NWARPS == 6) ? 9 : 7, 12)))
+#endif
 static __global__ void inkling_fa_prefill_gqa_wmma_kernel(
         const float * __restrict__ q,
         KVCacheSlot                kv_slot,

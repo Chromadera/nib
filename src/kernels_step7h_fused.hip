@@ -631,7 +631,12 @@ __device__ __forceinline__ void moe_nvfp4_fused_body(
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 // GRID = 288: 3 blocks/CU must be co-resident, so the allocation is pinned to
 // 80 VGPRs (6 waves/SIMD) and 12.4 KB LDS (3 x 12.4 = 37 KB < 64 KB).
+// Omit the hard 72-VGPR cap on 1024-VGPR/SIMD RDNA3 parts (never runs <48 WGPs).
+#if NIB_ARCH_RDNA3_1024_VGPR
+__global__ void __launch_bounds__(256)
+#else
 __global__ void __launch_bounds__(256) __attribute__((amdgpu_num_vgpr(72)))
+#endif
 moe_nvfp4_ship_fused288_kernel(
     const uint8_t * __restrict__ gu_qs, const uint8_t * __restrict__ gu_sc,
     const float * __restrict__ gu_s2, const int32_t * __restrict__ topk_ids,

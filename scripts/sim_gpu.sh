@@ -41,6 +41,7 @@ Supported AMD RDNA3 / RDNA4 GPU profiles:
   9070xt      Radeon RX 9070 XT         gfx1201   64    32  16 GiB  640 GB/s  Weights (16.34 GiB) exceed 16 GiB VRAM — native gfx1201 kernel tests / smaller quant
   9070        Radeon RX 9070            gfx1201   56    28  16 GiB  640 GB/s  Weights (16.34 GiB) exceed 16 GiB VRAM — native gfx1201 kernel tests / smaller quant
   9060xt      Radeon RX 9060 XT 16GB    gfx1200   32    16  16 GiB  320 GB/s  CU/WGP co-residency stress test (build with -DGPU_TARGET=gfx1200 for native RDNA4)
+  780m        Radeon 780M (APU, 6 WGP)  gfx1103   12     6  28 GiB   90 GB/s  Small-WGP co-residency stress test (build with -DGPU_TARGET=gfx1103 for native 780M)
 
 Notes:
   * Host XTX has 24 GiB physical VRAM: profiles >24 GiB (w7900, w7800, w7800-48, r9700) accurately simulate
@@ -146,6 +147,10 @@ else
         9060xt)
             GPU_NAME="AMD Radeon RX 9060 XT (sim)"
             CUS=32; VRAM_GIB=16; BW_GBS=320
+            ;;
+        780m|gfx1103)
+            GPU_NAME="AMD Radeon 780M (sim)"
+            CUS=12; VRAM_GIB=28; BW_GBS=90
             ;;
         *)
             echo "Unknown GPU profile: '$PROFILE'. Run '$0 --list' to see available profiles." >&2
