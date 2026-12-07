@@ -1542,6 +1542,8 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
   color: var(--foreground);
 }
 .settings-row select { width: 190px; }
+.settings-row input[type="password"] { width: 190px; }
+.api-key-actions { display: flex; gap: 8px; }
 .kv-row {
   display: flex;
   align-items: center;
@@ -2086,6 +2088,22 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
           </div>
 
           <div class="card card-pad">
+            <div class="settings-card-title">API Key</div>
+            <div class="settings-row">
+              <label for="apiKeyInput">API Key</label>
+              <input type="password" class="input" id="apiKeyInput" placeholder="Bearer key (optional)" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="settings-row">
+              <span id="apiKeyStatus" style="font-size:12px;color:var(--muted-foreground);">No key stored</span>
+              <div class="api-key-actions">
+                <button class="btn btn-outline btn-sm" id="apiKeyClearBtn" type="button">Clear</button>
+                <button class="btn btn-primary btn-sm" id="apiKeySaveBtn" type="button">Save</button>
+              </div>
+            </div>
+            <div class="field-hint" style="margin-top:8px;">Stored only in this browser (localStorage). Sent as a Bearer token on every API request. Leave empty when the server runs without --api-key.</div>
+          </div>
+
+          <div class="card card-pad">
             <div class="settings-card-title">Engine Information</div>
             <div class="kv-row"><span class="k">Status</span><span class="v" id="setStatus">connected</span></div>
             <div class="kv-row"><span class="k">OpenAI Base URL</span><span class="v" id="setEndpoint">-</span></div>
@@ -2162,6 +2180,17 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+
+  /* ---- API key storage & authenticated fetch ---- */
+  function storedApiKey() { return localStorage.getItem("inkling_api_key") || ""; }
+  function apiFetch(url, opts) {
+    const key = storedApiKey();
+    const options = Object.assign({}, opts);
+    if (key) {
+      options.headers = Object.assign({}, options.headers, { Authorization: "Bearer " + key });
+    }
+    return globalThis.fetch(url, options);
+  }
   const ROUTES = ["activity", "playground", "models", "logs", "performance", "settings"];
 
   const state = {
@@ -2221,6 +2250,35 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
     state.mode = order[(order.indexOf(state.mode) + 1) % order.length];
     applyTheme();
   });
+
+  /* ---- API Key ---- */
+  function renderApiKeyStatus(msg, isError) {
+    const el = $("apiKeyStatus");
+    if (!el) return;
+    el.textContent = msg;
+    el.style.color = isError ? "#dc2626" : "var(--muted-foreground)";
+  }
+  function refreshApiKeyInput() {
+    const input = $("apiKeyInput");
+    if (!input) return;
+    const key = storedApiKey();
+    input.value = key;
+    renderApiKeyStatus(key ? "Key stored in this browser" : "No key stored");
+  }
+  $("apiKeySaveBtn").addEventListener("click", () => {
+    const key = $("apiKeyInput").value.trim();
+    if (key) localStorage.setItem("inkling_api_key", key);
+    else localStorage.removeItem("inkling_api_key");
+    refreshApiKeyInput();
+    pollAll();
+  });
+  $("apiKeyClearBtn").addEventListener("click", () => {
+    localStorage.removeItem("inkling_api_key");
+    $("apiKeyInput").value = "";
+    refreshApiKeyInput();
+    pollAll();
+  });
+  refreshApiKeyInput();
 
   /* ---- Sidebar Collapse ---- */
   function applySidebar() {
@@ -2384,7 +2442,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
   }
 
   async function saveCodeToServer(filename, content, dir, alsoOutputs) {
-    const resp = await fetch("/api/outputs", {
+    const resp = await apiFetch("/api/outputs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2408,7 +2466,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
 
   async function refreshOutputs() {
     try {
-      const resp = await fetch("/api/outputs");
+      const resp = await apiFetch("/api/outputs");
       if (!resp.ok) return;
       const data = await resp.json();
       state.outputs = data.files || [];
@@ -2451,7 +2509,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
       const btn = e.target.closest(".file-preload");
       btn.textContent = "...";
       try {
-        const resp = await fetch(url);
+        const resp = await apiFetch(url);
         if (!resp.ok) throw new Error("Failed to load");
         const text = await resp.text();
         state.attachments.push({ kind: "text", name: fname, content: text, size: text.length });
@@ -2465,7 +2523,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
       return;
     }
     if (e.target.closest(".file-del")) {
-      await fetch("/api/outputs/" + encodeURIComponent(fname), { method: "DELETE" });
+      await apiFetch("/api/outputs/" + encodeURIComponent(fname), { method: "DELETE" });
       refreshOutputs();
     }
   });
@@ -2904,7 +2962,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
     state.abortCtrl = new AbortController();
     setGenerating(true);
     try {
-      const resp = await fetch("/v1/chat/completions", {
+      const resp = await apiFetch("/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -2985,8 +3043,8 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
     tbody.innerHTML = "";
     try {
       for (let i = 1; i <= runs; i++) {
-        await fetch("/api/reset-kv", { method: "POST" });
-        const resp = await fetch("/v1/chat/completions", {
+        await apiFetch("/api/reset-kv", { method: "POST" });
+        const resp = await apiFetch("/v1/chat/completions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -3022,7 +3080,7 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
 
   /* ---- KV Reset Actions ---- */
   async function resetKv() {
-    await fetch("/api/reset-kv", { method: "POST" });
+    await apiFetch("/api/reset-kv", { method: "POST" });
     pollAll();
   }
   $("popoverResetKvBtn").addEventListener("click", resetKv);
@@ -3311,12 +3369,12 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
   });
   $("logsSearch").addEventListener("input", renderLogs);
   $("logsClearBtn").addEventListener("click", async () => {
-    await fetch("/api/clear-logs", { method: "POST" });
+    await apiFetch("/api/clear-logs", { method: "POST" });
     state.logs = [];
     renderLogs();
   });
   $("clearActivityBtn").addEventListener("click", async () => {
-    await fetch("/api/clear-activity", { method: "POST" });
+    await apiFetch("/api/clear-activity", { method: "POST" });
     state.activity = [];
     renderActivityAndPerf();
   });
@@ -3335,10 +3393,11 @@ table.swap-table tbody tr:hover td { background: color-mix(in srgb, var(--muted)
   async function pollAll() {
     try {
       const [hr, ar, lr] = await Promise.all([
-        fetch("/health"),
-        fetch("/api/activity"),
-        fetch("/api/logs")
+        apiFetch("/health"),
+        apiFetch("/api/activity"),
+        apiFetch("/api/logs")
       ]);
+      if (ar.status === 401 || lr.status === 401) renderApiKeyStatus("Server rejected the stored key (401). Check the key in Settings.", true);
       if (hr.ok) state.health = await hr.json();
       if (ar.ok) { const a = await ar.json(); state.activity = a.items || []; }
       if (lr.ok) { const l = await lr.json(); state.logs = l.lines || []; }
