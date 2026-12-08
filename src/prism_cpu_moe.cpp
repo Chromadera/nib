@@ -5,6 +5,7 @@
 
 #include "kernels_prism_vq4.h"
 #include "inkling_engine.h"
+#include "win_compat.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,16 @@ inline void * alloc_aligned64(size_t bytes) {
         throw std::runtime_error("prism: posix_memalign failed for " + std::to_string(padded) + " bytes");
     }
     return p;
+}
+
+// Pairs with alloc_aligned64: Windows' posix_memalign shim uses
+// _aligned_malloc (no plain-free guarantee), POSIX memory is free(3)-able.
+inline void free_aligned64(void * p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
 }
 
 inline float fp16_to_f32_cpu(uint16_t h) {
@@ -687,11 +698,11 @@ void free_prism_vq4_overlay(ModelWeights & weights) {
 
     for (int l = 0; l < N_LAYER_PHYS; ++l) {
         auto free_mat = [](PrismVQ4Matrix & M) {
-            std::free(M.h_signs);  M.h_signs  = nullptr;
-            std::free(M.h_cb);     M.h_cb     = nullptr;
-            std::free(M.h_scales); M.h_scales = nullptr;
-            std::free(M.h_lo8);    M.h_lo8    = nullptr;
-            std::free(M.h_hi);     M.h_hi     = nullptr;
+            free_aligned64(M.h_signs);  M.h_signs  = nullptr;
+            free_aligned64(M.h_cb);     M.h_cb     = nullptr;
+            free_aligned64(M.h_scales); M.h_scales = nullptr;
+            free_aligned64(M.h_lo8);    M.h_lo8    = nullptr;
+            free_aligned64(M.h_hi);     M.h_hi     = nullptr;
         };
         free_mat(weights.layers[l].gate_up_prism);
         free_mat(weights.layers[l].down_prism);
