@@ -219,7 +219,10 @@ moe_iq_down_wsum_kernel(const uint8_t * __restrict__ p0,
     constexpr int NSUB8  = K >> 3;          // 144 chunks of 8 elements
     constexpr int RPB    = 8;               // rows per block -> 2304 / 8 = 288 blocks
 
-    __shared__ float4 s_act[TOP_K][K / 4];  // 8 * 288 * 16 B = 36,864 B
+    // No s_act staging in LDS: it cost 36,864 B/block, capping occupancy at 1 block/CU
+    // (64 KB LDS on gfx1100) for a kernel whose per-wave payload is tiny. Each warp reads
+    // only its own act row; tmp_act is 36 KB total and was just written by gate_up, so it
+    // is L1/L2-hot. Same float4 values, same loop order -> bit-identical accumulation.
     __shared__ float  s_part[TOP_K][2];     // 8 experts x 2 rows per step
 
     const int warp = threadIdx.x >> 5;      // 0..7 = expert slot k
@@ -227,19 +230,13 @@ moe_iq_down_wsum_kernel(const uint8_t * __restrict__ p0,
     const int rloc = lane >> 4;             // 0 or 1 (2 rows per warp)
     const int g    = lane & 15;             // 0..15 (16 lanes per row -> 144/16 = 9 chunks/lane)
 
-    const float4 * act4 = reinterpret_cast<const float4 *>(tmp_act + (size_t) warp * K);
-    for (int i = lane; i < K / 4; i += 32) {
-        s_act[warp][i] = act4[i];
-    }
-    __syncthreads();
-
     const int expr = topk_ids[warp];
     const bool eok = (unsigned) expr < (unsigned) N_EXPERT;
     const int ex   = eok ? expr : 0;
     const float w_k = eok ? topk_w[warp] : 0.0f;
 
     const int row_base = blockIdx.x * RPB;
-    const float4 * my_act = s_act[warp];
+    const float4 * my_act = reinterpret_cast<const float4 *>(tmp_act + (size_t) warp * K);
 
 #pragma unroll 1
     for (int step = 0; step < RPB; step += 2) {
