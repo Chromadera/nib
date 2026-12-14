@@ -5,7 +5,13 @@
 #
 #   MODEL=<model.gguf> SCRATCH=<disk work dir> [PASSES=3] scripts/engine_staged.sh
 #   BASE_BRANCH=<name>   ref the stages are diffed against (default: main)
+#   FILES="a.hip b.hip"  the source files the branch changes (default: the one matrix file)
 #   SKIP_BUILD=1         reuse the nib_b* binaries in SCRATCH instead of rebuilding
+#
+# One stage per commit that touches any of FILES, oldest first, and the whole FILES set is
+# swapped together, so a branch that tunes two HIP kernels gets one binary per lever rather
+# than one per file. Keep every lever its own stage: a launch-config change and a scheduling
+# change measured in the same binary cannot be attributed.
 #
 # BASE_BRANCH must be a real ref, not "the branch base": in a rebase the parent branch is
 # usually already merged into main, so the comparison base moves. Print it in the log (it
@@ -36,7 +42,8 @@ UBATCHES=${UBATCHES:-"512 1024"}
 RUN_STAGES=${RUN_STAGES:-}
 PP_REPEAT=${PP_REPEAT:-2}
 TG_N=${TG_N:-8}
-F=src/kernels_wmma_prefill.hip
+FILES=${FILES:-src/kernels_wmma_prefill.hip}
+read -ra FLIST <<< "$FILES"
 COMMON="-c 262848 --kv-type q4_1 --sparse-pages 224"
 export HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0
 # Scratch goes on disk, not in /tmp: on a box where /tmp is tmpfs, scratch competes with page
@@ -57,20 +64,27 @@ wait_for_ram() {
   done
 }
 
-# Stage revisions, base first: each stage is the state of $F at that commit. The branch
-# touches exactly one HIP file, so the stages are the commits that touched it, oldest first;
-# commit counting (HEAD~N) is deliberately avoided because it breaks as soon as the branch
+# Stage revisions, base first: each stage is the state of every file in FILES at that commit.
+# Commit counting (HEAD~N) is deliberately avoided because it breaks as soon as the branch
 # grows.
 BASE_BRANCH=${BASE_BRANCH:-main}
 BASE=$(git -C "$R" merge-base HEAD "$BASE_BRANCH")
-CHANGER=$(git -C "$R" rev-list --reverse "$BASE"..HEAD -- "$F")
-LAST=$(git -C "$R" rev-list -n1 "$BASE"..HEAD -- "$F")
-STAGES=("$BASE:$F")                            # b0 = branch base
-for rev in $CHANGER; do STAGES+=("$rev:$F"); done
-# HEAD only if it carries a different copy of $F than the newest commit that touched it
-if [ "$(git -C "$R" rev-parse "HEAD:$F")" != "$(git -C "$R" rev-parse "$LAST:$F")" ]; then
-    STAGES+=("HEAD:$F")
-fi
+CHANGER=$(git -C "$R" rev-list --reverse --no-merges "$BASE"..HEAD -- "${FLIST[@]}")
+LAST=$(git -C "$R" rev-list -n1 "$BASE"..HEAD -- "${FLIST[@]}")
+STAGES=("$BASE")                              # b0 = branch base
+for rev in $CHANGER; do STAGES+=("$rev"); done
+# HEAD only if it carries a different copy of FILES than the newest commit that touched them
+same=1
+for f in "${FLIST[@]}"; do
+    [ "$(git -C "$R" rev-parse "HEAD:$f")" = "$(git -C "$R" rev-parse "$LAST:$f")" ] || same=0
+done
+[ "$same" = 1 ] || STAGES+=("HEAD")
+
+# restore(rev): write the rev's copy of every file in FILES into the working tree
+restore() {
+    local rev=$1 f
+    for f in "${FLIST[@]}"; do git show "$rev:$f" > "$f" || return 1; done
+}
 
 cd "$R" || exit 1
 # SKIP_BUILD=1 re-runs the ladder against nib_b* already present in $SCRATCH - use it to
@@ -79,12 +93,12 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   for i in "${!STAGES[@]}"; do
     # `git show <rev>:<path>` rather than `git checkout <rev>:<path> -- <path>`: the latter
     # resolves to a blob, which this git refuses to read as a tree.
-    git show "${STAGES[$i]}" > "$F" || exit 1
+    restore "${STAGES[$i]}" || exit 1
     cmake --build build -j6 > "$SCRATCH/build_b$i.log" 2>&1 || { echo "build b$i failed"; exit 1; }
     cp build/nib "$SCRATCH/nib_b$i"
     md5sum "$SCRATCH/nib_b$i" | cut -c1-12 | tr -d '\n'; echo "  b$i  ${STAGES[$i]}"
   done
-  git checkout HEAD -- "$F"
+  git checkout HEAD -- "${FLIST[@]}"
 else
   for i in "${!STAGES[@]}"; do
     if [ -n "$RUN_STAGES" ]; then
@@ -94,13 +108,17 @@ else
     md5sum "$SCRATCH/nib_b$i" | cut -c1-12 | tr -d '\n'; echo "  b$i  ${STAGES[$i]} (reused)"
   done
 fi
+if [ -n "$RUN_STAGES" ]; then
+  echo "=== measured stages ==="; echo "  $RUN_STAGES"
+fi
 
 echo "=== device ==="; "$SCRATCH/nib_b0" --version
 echo "=== model ==="; echo "$MODEL"
 echo "=== base ref ==="; echo "$BASE_BRANCH ($(git rev-parse --short "$BASE_BRANCH"))"
 echo "=== branch ==="; git rev-parse --abbrev-ref HEAD
 echo "=== stage binaries ==="
-for i in "${!STAGES[@]}"; do echo "  b$i = ${STAGES[$i]}"; done
+for i in "${!STAGES[@]}"; do echo "  b$i = $(git rev-parse --short "${STAGES[$i]}")  $(git log -1 --format=%s "${STAGES[$i]}")"; done
+echo "  files swapped per stage: $FILES"
 echo
 
 for p in $(seq 1 "$PASSES"); do

@@ -1,0 +1,42 @@
+# static kernel metrics of the REJECTED barrier-removal variant (fragment-loop sched_barriers deleted, grid left
+# at base): dsr_audit on its kernels_moe_iq.o, for comparison with raw/dsr_audit_base.txt. Spill audit for this
+# object: AUDIT PASS, 0 SGPR spills, 0 VGPR spills, 0 private segment, 0 stubs. The cost shows up as VGPR, not spills.
+# command: scripts/dsr_audit.py build/kernels_moe_iq.o (variant object)
+
+target=gfx1100 objects=1 (WMMA-using kernels only)
+
+== kernels_moe_iq.o: 33 WMMA kernels
+kernel                                                        WMMA    ds_r   g_ld (ds+g)/W   LDS B  VGPR  sbar
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)9,128,4,2,64>         128     192     48     1.88   32768   181     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)11,128,4,2,64>        128     192     66     2.02   32768   189     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)9,64,2,4,64>           64     128     36     2.56   24576   136     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)11,64,2,4,64>          64     128     54     2.84   24576   143     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)5,128,4,2,64>          32      48     22     2.19   32768   162     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)6,128,4,2,64>          32      48     22     2.19   32768   168     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)7,128,4,2,64>          32      48     24     2.25   32768   163     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)8,128,4,2,64>          32      48     26     2.31   32768   164     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)10,128,4,2,64>         32      48     30     2.44   32768   164     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)3,128,4,2,64>          32      48     16     2.00   32768   146     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)4,128,4,2,64>          32      48     48     3.00   32768   158     0
+iq_moe_down_wmma_kernel<(MoEQuantType)3,128,4,2,128>            32      48     28     2.38   32768   146     0
+iq_moe_down_wmma_kernel<(MoEQuantType)4,128,4,2,128>            32      48     60     3.38   24576   157     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)9,32,2,4,64>           32      96     30     3.94   20480   170     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)11,32,2,4,64>          32      96     48     4.50   20480   179     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)5,64,2,4,64>           16      32     16     3.00   24576   117     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)6,64,2,4,64>           16      32     16     3.00   24576   123     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)7,64,2,4,64>           16      32     18     3.12   24576   118     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)8,64,2,4,64>           16      32     20     3.25   24576   119     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)10,64,2,4,64>          16      32     24     3.50   24576   119     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)3,64,2,4,64>           16      32     10     2.62   24576   101     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)4,64,2,4,64>           16      32     42     4.62   24576   112     0
+iq_moe_down_wmma_kernel<(MoEQuantType)3,64,2,4,128>             16      32     24     3.50   24576    99     0
+iq_moe_down_wmma_kernel<(MoEQuantType)4,64,2,4,128>             16      32     56     5.50   20480   111     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)5,32,2,4,64>            8      24     13     4.62   20480   153     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)6,32,2,4,64>            8      24     13     4.62   20480   155     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)7,32,2,4,64>            8      24     15     4.88   20480   152     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)8,32,2,4,64>            8      24     17     5.12   20480   154     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)10,32,2,4,64>           8      24     21     5.62   20480   153     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)3,32,2,4,64>            8      24      7     3.88   20480   151     0
+iq_moe_gate_up_wmma_kernel<(MoEQuantType)4,32,2,4,64>            8      24     39     7.88   20480   153     0
+iq_moe_down_wmma_kernel<(MoEQuantType)3,32,2,4,128>              8      24     14     4.75   20480   149     0
+iq_moe_down_wmma_kernel<(MoEQuantType)4,32,2,4,128>              8      24     46     8.75       0   151     0

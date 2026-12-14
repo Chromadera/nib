@@ -1604,11 +1604,27 @@ void launch_moe_iq_prefill_wmma(const SoaIQExperts & gate_up, const SoaIQExperts
         float * chunk_y         = Y_out + (size_t) t0 * N_EMBD;
 
         if (mc > 512) {
-            launch_iq_moe_grouped<IqMoeCfg<128, 4, 2, 64, 4, 2, 128>>(
+            // Warp grid 4x2 -> 2x4 at TM = 128 as well. This one does not change fragment
+            // traffic: (FM,FN) only swaps from (2,4) to (4,2), so dsr_audit reports the same
+            // 192 LDS fragment loads per gate_up Q9/Q11 instantiation and the same 32,768 B
+            // LDS footprint; it moves which side of the tile each warp streams, and with it
+            // the row spacing of the B fragments in LDS. Measured, not derived: 3 passes give
+            // +0.6..+1.0% prefill at --ubatch 1024 with pp >= 1024, positive in 9 of 9 paired
+            // cells. See docs/rx7900xt/moe_iq_lds_2026-11-30/NOTES.md.
+            launch_iq_moe_grouped<IqMoeCfg<128, 2, 4, 64, 2, 4, 128>>(
                 gate_up, down, chunk_x, chunk_i, chunk_w, scratch, chunk_y, mc, stream,
                 post_conv_w, post_sconv_h, chunk_res);
         } else if (mc > 256) {
-            launch_iq_moe_grouped<IqMoeCfg<64, 4, 2, 64, 4, 2, 128>>(
+            // Warp grid 4x2 -> 2x4 for both IQ stages at TM = 64: each warp takes
+            // (FM,FN) = (2,2) instead of (1,4), so the fragment loads each warp issues per k
+            // step go from FM+FN = 5 per 4 WMMA sites to 4 per 4 sites, i.e. 1.25 -> 1.00 per
+            // site, which dsr_audit reads back as 160 -> 128 LDS fragment loads for the
+            // gate_up Q9/Q11 instantiations and 40 -> 32 for the narrower formats and both
+            // down stages. Accumulators per warp stay at 4, so VGPR moves only +1..+4 and the
+            // 24,576 B LDS footprint, the 256-thread launch and the launch bounds are
+            // unchanged. Same lever and same shape as the rebalanced NVFP4 MoE tier in
+            // kernels_wmma_prefill.hip; docs/rx7900xt/moe_iq_lds_2026-11-30/NOTES.md.
+            launch_iq_moe_grouped<IqMoeCfg<64, 2, 4, 64, 2, 4, 128>>(
                 gate_up, down, chunk_x, chunk_i, chunk_w, scratch, chunk_y, mc, stream,
                 post_conv_w, post_sconv_h, chunk_res);
         } else {

@@ -163,7 +163,8 @@ as a control.
 
 `scripts/engine_ladder.sh` runs `nib bench` against `<deploy>/bin/nib.pre-fix` (spill build) and
 `<deploy>/bin/nib` (zero-spill build) in interleaved passes — prefix, fixed, prefix, fixed — so
-session drift lands on both variants instead of on one. GPU 0 to itself, `<nib service>` stopped,
+session drift lands on both variants instead of on one. The test card ran to itself,
+`<nib service>` was stopped,
 `--kv-type q4_1 --sparse-pages 224 -c 132768 -p 512 -n 128 -r 2`. Tables below are the mean of
 the two passes of each variant, as printed by `scripts/agg_engine_ladder.py`.
 

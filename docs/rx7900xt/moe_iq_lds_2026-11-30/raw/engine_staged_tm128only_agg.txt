@@ -1,0 +1,15 @@
+# aggregated TM=128-only replication ladder
+# command: scripts/agg_bench_ab.py raw/engine_staged_tm128only.txt
+
+stages: b0 -> b1 -> b2
+ubatch  prompt  mean pp tok/s per stage            step deltas / cumulative
+ub1024   pp512    4109.0 / 4254.8 / 4094.5           b0->b1 +3.55%; b1->b2 -3.77%  | cumulative -0.35% | tg +0.08%
+ub1024   pp1024   4558.8 / 4603.4 / 4605.6           b0->b1 +0.98%; b1->b2 +0.05%  | cumulative +1.03% | tg -0.09%
+ub1024   pp4096   4293.8 / 4336.0 / 4332.4           b0->b1 +0.98%; b1->b2 -0.08%  | cumulative +0.90% | tg -0.13%
+ub1024   pp8192   4228.6 / 4266.3 / 4263.2           b0->b1 +0.89%; b1->b2 -0.07%  | cumulative +0.82% | tg -0.07%
+
+ubatch  prompt  tg8 tok/s      min-max per stage
+ub1024   pp512                   88.3-88.5 88.3-88.4 88.5-88.5
+ub1024   pp1024                  87.3-87.6 87.2-87.7 87.2-87.6
+ub1024   pp4096                  86.9-87.1 86.7-87.2 86.8-87.0
+ub1024   pp8192                  86.3-86.7 86.2-86.6 86.2-86.5

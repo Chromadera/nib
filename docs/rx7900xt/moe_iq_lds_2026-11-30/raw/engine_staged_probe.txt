@@ -1,0 +1,690 @@
+# staged paired bench ladder, rejected variant: TM=128 rebalance on the gate_up stage only (b3)
+# against the shipped both-stages config (b2). IQ3_S quant, 3 interleaved passes, ubatch 512 is the
+# inert control band here: the TM=64 tier is identical in both binaries.
+# engine sha256: b2=613c74a20cf6, b3=<variant build>
+# command: MODEL=<IQ3_S gguf> PASSES=3 SKIP_BUILD=1 RUN_STAGES="b2 b3" UBATCHES="512 1024" PP_PROMPTS="1024 4096 8192" scripts/engine_staged.sh
+
+--- pass1 ubatch512 pp1024 b2 2026-12-01T00:37:17+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.119 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4093.58 ± 124.06 |  87.54 ± 0.11 |
+--- pass1 ubatch512 pp1024 b3 2026-12-01T00:37:21+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.110 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4098.65 ± 113.06 |  87.54 ± 0.01 |
+--- pass1 ubatch512 pp4096 b2 2026-12-01T00:37:24+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3864.74 ± 32.85 |  87.08 ± 0.01 |
+--- pass1 ubatch512 pp4096 b3 2026-12-01T00:37:29+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.104 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3856.40 ± 26.39 |  87.01 ± 0.10 |
+--- pass1 ubatch512 pp8192 b2 2026-12-01T00:37:34+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.110 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3829.38 ± 14.21 |  86.70 ± 0.07 |
+--- pass1 ubatch512 pp8192 b3 2026-12-01T00:37:42+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.102 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3819.45 ± 10.53 |  86.40 ± 0.02 |
+--- pass1 ubatch1024 pp1024 b2 2026-12-01T00:37:49+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.114 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4585.93 ± 113.49 |  87.38 ± 0.06 |
+--- pass1 ubatch1024 pp1024 b3 2026-12-01T00:37:52+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.106 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4595.96 ± 126.31 |  87.37 ± 0.07 |
+--- pass1 ubatch1024 pp4096 b2 2026-12-01T00:37:56+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.111 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4334.47 ± 28.29 |  86.86 ± 0.01 |
+--- pass1 ubatch1024 pp4096 b3 2026-12-01T00:38:01+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.112 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4328.03 ± 28.74 |  86.91 ± 0.10 |
+--- pass1 ubatch1024 pp8192 b2 2026-12-01T00:38:06+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4266.36 ± 20.49 |  86.27 ± 0.13 |
+--- pass1 ubatch1024 pp8192 b3 2026-12-01T00:38:13+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.106 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4256.02 ± 12.70 |  86.44 ± 0.26 |
+--- pass2 ubatch512 pp1024 b2 2026-12-01T00:38:20+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.110 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4055.38 ± 111.09 |  87.07 ± 0.12 |
+--- pass2 ubatch512 pp1024 b3 2026-12-01T00:38:23+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.104 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4045.71 ± 137.42 |  86.92 ± 0.05 |
+--- pass2 ubatch512 pp4096 b2 2026-12-01T00:38:27+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.110 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3835.27 ± 19.12 |  86.54 ± 0.16 |
+--- pass2 ubatch512 pp4096 b3 2026-12-01T00:38:32+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.102 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3837.78 ± 19.44 |  86.71 ± 0.30 |
+--- pass2 ubatch512 pp8192 b2 2026-12-01T00:38:37+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.104 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3803.87 ± 15.84 |  86.06 ± 0.07 |
+--- pass2 ubatch512 pp8192 b3 2026-12-01T00:38:44+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3801.23 ± 11.40 |  86.17 ± 0.02 |
+--- pass2 ubatch1024 pp1024 b2 2026-12-01T00:38:52+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4573.74 ± 132.92 |  87.03 ± 0.55 |
+--- pass2 ubatch1024 pp1024 b3 2026-12-01T00:38:55+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.115 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4568.05 ± 113.42 |  87.07 ± 0.12 |
+--- pass2 ubatch1024 pp4096 b2 2026-12-01T00:38:59+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.104 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4317.97 ± 33.86 |  86.65 ± 0.10 |
+--- pass2 ubatch1024 pp4096 b3 2026-12-01T00:39:04+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4308.92 ± 27.35 |  86.63 ± 0.18 |
+--- pass2 ubatch1024 pp8192 b2 2026-12-01T00:39:08+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4253.45 ± 17.59 |  86.16 ± 0.08 |
+--- pass2 ubatch1024 pp8192 b3 2026-12-01T00:39:15+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.104 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4248.12 ± 10.42 |  86.11 ± 0.12 |
+--- pass3 ubatch512 pp1024 b2 2026-12-01T00:39:22+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.109 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4044.33 ± 108.81 |  86.97 ± 0.20 |
+--- pass3 ubatch512 pp1024 b3 2026-12-01T00:39:26+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.133 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4074.58 ± 105.14 |  87.07 ± 0.07 |
+--- pass3 ubatch512 pp4096 b2 2026-12-01T00:39:29+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3838.20 ± 22.65 |  86.60 ± 0.10 |
+--- pass3 ubatch512 pp4096 b3 2026-12-01T00:39:34+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.105 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3838.21 ± 22.60 |  86.57 ± 0.03 |
+--- pass3 ubatch512 pp8192 b2 2026-12-01T00:39:40+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3810.24 ± 14.82 |  86.20 ± 0.09 |
+--- pass3 ubatch512 pp8192 b3 2026-12-01T00:39:47+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~6205 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.110 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=512 swa_cap=1536 kv=q4_1 sparse_pages=224 total_vram=13.47 GiB (weights=10.49 GiB, kv+scratch=2.97 GiB)
+[InklingEngine] kv+scratch estimate 3044.7 MiB vs actual 3044.7 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  3808.27 ± 13.59 |  86.37 ± 0.13 |
+--- pass3 ubatch1024 pp1024 b2 2026-12-01T00:39:54+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.114 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4583.47 ± 150.69 |  87.05 ± 0.32 |
+--- pass3 ubatch1024 pp1024 b3 2026-12-01T00:39:58+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.120 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp1024 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4584.62 ± 124.03 |  87.09 ± 0.16 |
+--- pass3 ubatch1024 pp4096 b2 2026-12-01T00:40:01+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.102 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4324.71 ± 30.05 |  86.86 ± 0.24 |
+--- pass3 ubatch1024 pp4096 b3 2026-12-01T00:40:06+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.103 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp4096 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4332.98 ± 27.08 |  86.86 ± 0.07 |
+--- pass3 ubatch1024 pp8192 b2 2026-12-01T00:40:11+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.111 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4263.26 ± 16.27 |  86.38 ± 0.07 |
+--- pass3 ubatch1024 pp8192 b3 2026-12-01T00:40:18+00:00
+[nib] GPU: AMD Radeon RX 7900 XT (gfx1100, RDNA3, 42 MPs, wave32, 19.98 GiB VRAM)
+[vram] tight GPU: 19.98 GiB total, 19.95 GiB free -> VRAM-aware defaults for unset flags
+[vram]   profile: -c 262848 | kv=q4_1 | cpu_embd=off | mtp=off | vision=off | projected free after load ~5912 MiB (target >= 768 MiB)
+[step7i] occupancy blocks/WGP (wgp=42): wo_b=5 wo_c=5 wo_c_h2=6 mix_rms_qkv=9 a_qkv=5 a_v3=5
+[step7j] occupancy blocks/CU: qkv_384=7
+[gguf] loaded <deploy>/models/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf in 2.111 s
+[gguf] MoE layers: 24 IQ/GSQ-RCO, 0 NVFP4, 0 Q8_0
+[gguf] total VRAM: 11268296352 bytes (10746.3 MiB)
+[InklingEngine] Ready! max_ctx=262848 slots=1 slot_ctx=262848 ubatch=1024 swa_cap=2048 kv=q4_1 sparse_pages=224 total_vram=13.75 GiB (weights=10.49 GiB, kv+scratch=3.26 GiB)
+[InklingEngine] kv+scratch estimate 3337.9 MiB vs actual 3337.9 MiB (diff +0.0 MiB)
+[InklingEngine] Captured 1-shot static decode HIP Graph: 332 kernel nodes!
+[fuses] wo_v3=-1 moe_gu_v3=-1 moe_dn_v3=-1 moe_fused_v3=-1 | 7H: moe_ship=2 q8_fused=0 b_v3=0 c_v3=0
+[fuses] 7I-1: wob=0 woc=1 mix_qkv=0 a_qkv=0 minmax=0
+[fuses] 7K: fa_swa=-1 fa_global=-1 fa_select=-1 meta=q8 q_lds=0 cached=0
+
+| depth | pp8192 (tok/s) | tg8 (tok/s) |
+|------:|--------------:|-------------:|
+|     0 |  4259.14 ± 16.56 |  86.33 ± 0.14 |

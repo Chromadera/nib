@@ -1,0 +1,11 @@
+# per-SKU code-object audit of kernels_moe_iq.hip, final tree
+# engine sha256: 613c74a20cf6
+# command: scripts/sku_audit.sh src/kernels_moe_iq.hip
+
+target      kernels  maxVGPR  maxSGPR    maxLDS    sSpill    vSpill
+gfx1100          59      191       64     36928         0         0
+gfx1101          59      191       64     36928         0         0
+gfx1102          59      191       61     36928         0         0
+gfx1103          59      191       60     36928         0         0
+gfx1200          59      184       64     36928         0         0
+gfx1201          59      184       64     36928         0         0
